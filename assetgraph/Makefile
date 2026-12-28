@@ -1,0 +1,37 @@
+# AssetGraph — everyday commands. No dependency to install.
+PY ?= python3
+
+.PHONY: help catalog test viz viz-test selftest refresh check clean
+
+help:
+	@echo "make catalog    build data/catalog.sqlite from the CSV + schema"
+	@echo "make test       run the unittest suite (protocol, tools, prompts, stdio e2e)"
+	@echo "make viz        regenerate viz/graph.html from the catalogue"
+	@echo "make viz-test   drive viz/graph.html in headless Chromium (20 checks)"
+	@echo "make selftest   MCP smoke test, prints a JSON report"
+	@echo "make refresh    re-verify every asset id against the Blendkit API"
+	@echo "make check      catalog + test + viz + viz-test"
+
+catalog:
+	$(PY) tools/build_catalog.py
+
+test:
+	$(PY) -m unittest discover -s tests
+
+viz:
+	$(PY) tools/build_viz.py
+
+viz-test:
+	$(PY) tools/viz_selftest.py --screenshot viz/shot.png
+
+selftest:
+	$(PY) -m assetgraph --selftest
+
+refresh:
+	$(PY) tools/refresh_catalog.py
+
+check: catalog test viz viz-test
+
+clean:
+	find . -name '__pycache__' -type d -prune -exec rm -rf {} +
+	rm -f data/catalog.sqlite-wal data/catalog.sqlite-shm
