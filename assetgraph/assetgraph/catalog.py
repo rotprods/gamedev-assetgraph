@@ -1,113 +1,172 @@
 """Read layer over catalog.sqlite: every query the tools and resources need.
 
-No ORM, no query builder: the schema is small and documented in
-data/schema.sql, so plain SQL with named parameters is easier to audit than an
-abstraction. Every method returns JSON-ready primitives.
+Rules this module exists to keep honest:
+- The connection is read-only: the server can never write to the catalogue.
+- A missing measurement is reported as `unmeasured`, never as `pass`.
+- The constraint verdict ranks block > unmeasured > warn > pass, and a call that
+  supplied no checkable constraint returns `incomplete`, not `pass`.
+- An ambiguous asset reference is an error with candidates, never the first row.
 """
 import json
-import math
 import os
 import re
 import sqlite3
+import urllib.parse
 
 from . import handoff
 from .protocol import RpcError, RESOURCE_NOT_FOUND, INVALID_PARAMS
 
+SUPPORTED_SCHEMA_VERSIONS = (1,)
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
-MAX_NEIGHBOUR_NODES = 200
+MAX_NEIGHBOURS = 200
+MAX_NEIGHBOUR_EDGES = 500
+MAX_REF_LEN = 120
+MIN_PREFIX = 3          # shorter tokens are matched exactly, not by prefix
+MAX_FTS_TOKENS = 8
 ENGINES = ("unity", "godot", "unreal")
+SHIPPING = ("game", "asset_pack")
+VERDICT_RANK = {"pass": 0, "warn": 1, "unmeasured": 2, "block": 3}
 
 
-def _clamp(limit):
+# --------------------------------------------------------------------- helpers
+def _clamp(value, low=1, high=MAX_LIMIT, default=DEFAULT_LIMIT):
     try:
-        value = int(limit)
+        number = int(value)
     except (TypeError, ValueError):
-        return DEFAULT_LIMIT
-    return max(1, min(MAX_LIMIT, value))
+        return default
+    return max(low, min(high, number))
 
 
-def _fts_match(text):
-    """Turn free text into a safe FTS5 expression: quoted tokens, prefix on the last."""
-    tokens = re.findall(r"[0-9A-Za-z_]+", text or "")
-    if not tokens:
-        return None
-    quoted = ['"%s"' % t for t in tokens[:-1]]
-    quoted.append('"%s"*' % tokens[-1])
-    return " ".join(quoted)
+def _int_arg(value, name, minimum=1, maximum=10 ** 9):
+    """Strict integer argument: bools and strings are rejected, not coerced."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RpcError(INVALID_PARAMS, "%s must be an integer" % name)
+    if value < minimum or value > maximum:
+        raise RpcError(INVALID_PARAMS, "%s must be between %d and %d" % (name, minimum, maximum))
+    return value
 
 
-def _short_id(full_id):
+def _short(full_id):
     return full_id.split(":", 1)[1] if ":" in full_id else full_id
 
 
+def _fts_match(text):
+    """FTS5 expression: quoted tokens, prefix only for long-enough tokens."""
+    tokens = re.findall(r"[0-9A-Za-z_]{2,}|[0-9A-Za-z]", text or "")
+    if not tokens:
+        return None
+    tokens = tokens[:MAX_FTS_TOKENS]
+    parts = []
+    for token in tokens[:-1]:
+        parts.append('"%s"' % token)
+    last = tokens[-1]
+    parts.append('"%s"*' % last if len(last) >= MIN_PREFIX else '"%s"' % last)
+    return " ".join(parts)
+
+
+def _like_escape(text):
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class Catalog:
+    ASSET_SELECT = """
+        SELECT a.id, a.name, a.type, a.family, a.family_basis, a.summary, a.tri_count,
+               a.object_count, a.dim_x, a.dim_y, a.dim_z, a.texture_max, a.license_id,
+               a.license_status, a.access, a.has_blend, a.has_gltf, a.has_gltf_godot,
+               a.page_url, a.thumb_url, a.indexed_at, a.current_source_id,
+               l.name AS license_name, l.commercial_ok, l.redistribution_ok,
+               l.attribution_required, l.url AS license_url
+          FROM asset a JOIN license l ON l.id = a.license_id
+    """
+
     def __init__(self, path):
         if not os.path.exists(path):
             raise FileNotFoundError("catalog not found: %s" % path)
         self.path = path
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        encoded = urllib.parse.quote(os.path.abspath(path))
+        try:
+            self.conn = sqlite3.connect("file:%s?mode=ro&immutable=1" % encoded,
+                                        uri=True, check_same_thread=False)
+        except sqlite3.OperationalError:
+            # immutable=1 refuses a database with a live WAL; fall back to read-only.
+            self.conn = sqlite3.connect("file:%s?mode=ro" % encoded,
+                                        uri=True, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA query_only = ON")
         self._check_schema()
 
-    # ------------------------------------------------------------------ setup
     def _check_schema(self):
-        row = self.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='asset'").fetchone()
-        if row is None:
-            raise ValueError("%s is not an AssetGraph catalogue: table `asset` missing" % self.path)
+        try:
+            tables = {r["name"] for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        except sqlite3.DatabaseError as exc:
+            raise ValueError("%s is not readable as an AssetGraph catalogue: %s" % (self.path, exc))
+        required = {"asset", "license", "edge", "node", "use_case", "asset_fts", "meta",
+                    "asset_source", "v_invariant_missing_license", "v_invariant_unknown_license",
+                    "v_invariant_empty_usecase", "v_invariant_asset_without_node"}
+        missing = sorted(required - tables)
+        if missing:
+            raise ValueError("%s is not an AssetGraph catalogue (missing: %s)" %
+                             (self.path, ", ".join(missing)))
         meta = {r["key"]: r["value"] for r in self.conn.execute("SELECT key,value FROM meta")}
-        if "schema_version" not in meta:
-            raise ValueError("%s has no schema_version in meta" % self.path)
-        self.schema_version = int(meta["schema_version"])
+        try:
+            version = int(meta.get("schema_version", ""))
+        except (TypeError, ValueError):
+            raise ValueError("catalogue has no numeric schema_version")
+        if version not in SUPPORTED_SCHEMA_VERSIONS:
+            raise ValueError("catalogue schema_version %s is not supported (this server reads %s)" %
+                             (version, ", ".join(str(v) for v in SUPPORTED_SCHEMA_VERSIONS)))
+        self.schema_version = version
 
     def close(self):
         self.conn.close()
 
-    # ---------------------------------------------------------------- helpers
+    # ------------------------------------------------------------- row helpers
     def _rows(self, sql, params=()):
         return self.conn.execute(sql, params).fetchall()
 
     def _one(self, sql, params=()):
         return self.conn.execute(sql, params).fetchone()
 
-    def _asset_row(self, ref):
-        """Resolve `asset:slug`, `slug`, or an unambiguous suffix to one row."""
-        if not ref:
-            raise RpcError(INVALID_PARAMS, "asset_id is required")
-        candidates = [ref]
-        if not ref.startswith("asset:"):
-            candidates.append("asset:" + ref)
-        for cand in candidates:
-            row = self._one(self.ASSET_SELECT + " WHERE a.id = ? AND a.superseded_by IS NULL", (cand,))
+    def _resolve(self, ref):
+        """Resolve one asset: exact id, short slug, or alias. Ambiguity is an error."""
+        if not isinstance(ref, str) or not ref.strip():
+            raise RpcError(INVALID_PARAMS, "asset_id must be a non-empty string")
+        ref = ref.strip()
+        if len(ref) > MAX_REF_LEN:
+            raise RpcError(INVALID_PARAMS, "asset_id is longer than %d characters" % MAX_REF_LEN)
+
+        exact = [ref] if ref.startswith("asset:") else ["asset:" + ref, ref]
+        for candidate in exact:
+            row = self._one(self.ASSET_SELECT + " WHERE a.id = ? AND a.superseded_by IS NULL",
+                            (candidate,))
             if row:
                 return row
-        row = self._one(self.ASSET_SELECT + " WHERE a.id LIKE ? AND a.superseded_by IS NULL",
-                        ("%:" + ref,))
-        if row:
-            return row
-        row = self._one(self.ASSET_SELECT + " WHERE a.id LIKE ? AND a.superseded_by IS NULL",
-                        ("asset:%" + ref + "%",))
-        if row:
-            return row
-        raise RpcError(RESOURCE_NOT_FOUND, "unknown asset: %s" % ref)
+        alias = self._one(
+            "SELECT asset_id FROM asset_alias WHERE alias_id = ?", (ref,))
+        if alias:
+            row = self._one(self.ASSET_SELECT + " WHERE a.id = ? AND a.superseded_by IS NULL",
+                            (alias["asset_id"],))
+            if row:
+                return row
 
-    ASSET_SELECT = """
-        SELECT a.id, a.name, a.type, a.family, a.family_basis, a.summary, a.tri_count, a.object_count,
-               a.dim_x, a.dim_y, a.dim_z, a.texture_max, a.license_id, a.license_status, a.access,
-               a.has_blend, a.has_gltf, a.has_gltf_godot, a.page_url, a.thumb_url, a.indexed_at,
-               a.current_source_id,
-               l.name AS license_name, l.commercial_ok, l.redistribution_ok, l.attribution_required,
-               l.url AS license_url
-          FROM asset a JOIN license l ON l.id = a.license_id
-    """
+        needle = "%" + _like_escape(ref.lower()) + "%"
+        rows = self._rows(
+            self.ASSET_SELECT + " WHERE lower(a.id) LIKE ? ESCAPE '\\' AND a.superseded_by IS NULL"
+            " ORDER BY length(a.id) LIMIT 6", (needle,))
+        if len(rows) == 1:
+            return rows[0]
+        if len(rows) > 1:
+            raise RpcError(INVALID_PARAMS, "ambiguous asset reference: %s" % ref[:80],
+                           {"candidates": [{"id": r["id"], "name": r["name"]} for r in rows]})
+        raise RpcError(RESOURCE_NOT_FOUND, "unknown asset: %s" % ref[:80])
 
     def _asset_dict(self, row):
         hand = handoff.for_family(row["family"]) or {}
         return {
             "id": row["id"],
-            "slug": _short_id(row["id"]),
+            "slug": _short(row["id"]),
             "name": row["name"],
             "type": row["type"],
             "family": row["family"],
@@ -116,12 +175,14 @@ class Catalog:
             "objects": row["object_count"],
             "size_m": [row["dim_x"], row["dim_y"], row["dim_z"]],
             "texture_max": row["texture_max"],
+            "access": row["access"],
             "license": {
                 "id": row["license_id"],
                 "name": row["license_name"],
                 "commercial_ok": bool(row["commercial_ok"]),
                 "redistribution_ok": bool(row["redistribution_ok"]),
                 "attribution_required": bool(row["attribution_required"]),
+                "status": row["license_status"],
             },
             "formats": {"blend": bool(row["has_blend"]), "gltf": bool(row["has_gltf"]),
                         "gltf_godot": bool(row["has_gltf_godot"])},
@@ -136,145 +197,171 @@ class Catalog:
             } if hand else None,
         }
 
-    def _use_case_scores(self, asset_id):
-        rows = self._rows(
-            "SELECT dst_id, props_json FROM edge WHERE src_id = ? AND rel = 'FITS_USECASE'", (asset_id,))
+    def _use_case_scores_map(self, asset_ids):
+        """One query instead of one per asset."""
+        if not asset_ids:
+            return {}
+        chunk = list(asset_ids)
+        placeholders = ",".join("?" * len(chunk))
         out = {}
-        for r in rows:
-            props = json.loads(r["props_json"] or "{}")
-            out[_short_id(r["dst_id"])] = float(props.get("score") or 0.0)
+        for row in self._rows(
+                "SELECT src_id, dst_id, props_json FROM edge WHERE rel='FITS_USECASE' "
+                "AND src_id IN (%s)" % placeholders, chunk):
+            props = json.loads(row["props_json"] or "{}")
+            out.setdefault(row["src_id"], {})[_short(row["dst_id"])] = float(props.get("score") or 0.0)
         return out
 
-    def _degree(self, asset_id):
-        row = self._one("SELECT count(*) AS n FROM edge WHERE src_id = ? OR dst_id = ?",
-                        (asset_id, asset_id))
-        return int(row["n"] if row else 0)
+    def _degrees(self, asset_ids):
+        if not asset_ids:
+            return {}
+        chunk = list(asset_ids)
+        placeholders = ",".join("?" * len(chunk))
+        sql = ("SELECT id, count(*) AS n FROM ("
+               "  SELECT src_id AS id FROM edge WHERE src_id IN (%s)"
+               "  UNION ALL SELECT dst_id AS id FROM edge WHERE dst_id IN (%s)"
+               ") GROUP BY id" % (placeholders, placeholders))
+        return {r["id"]: r["n"] for r in self._rows(sql, chunk + chunk)}
 
-    # ------------------------------------------------------------------ tools
-    def search(self, query=None, family=None, type=None, max_tris=None,
-               license_ok=False, engine=None, limit=DEFAULT_LIMIT):
+    # ------------------------------------------------------------------- search
+    def search(self, query=None, family=None, type=None, max_tris=None, license_ok=False,
+               engine=None, limit=DEFAULT_LIMIT):
         limit = _clamp(limit)
-        where, params = ["a.superseded_by IS NULL"], []
-        match = _fts_match(query) if query else None
+        if engine and engine not in ENGINES:
+            raise RpcError(INVALID_PARAMS, "engine must be one of %s" % (", ".join(ENGINES),))
+        if max_tris not in (None, ""):
+            max_tris = _int_arg(max_tris, "max_tris")
 
+        where, params = ["a.superseded_by IS NULL", "a.access = 'free'"], []
         if family:
             where.append("a.family = ?")
             params.append(family)
         if type:
             where.append("a.type = ?")
             params.append(type)
-        if max_tris not in (None, ""):
-            try:
-                where.append("(a.tri_count IS NULL OR a.tri_count <= ?)")
-                params.append(int(max_tris))
-            except (TypeError, ValueError):
-                raise RpcError(INVALID_PARAMS, "max_tris must be an integer")
+        if max_tris is not None:
+            where.append("(a.tri_count IS NULL OR a.tri_count > 0 AND a.tri_count <= ?)")
+            params.append(max_tris)
         if license_ok:
             where.append("l.redistribution_ok = 1")
         if engine:
-            if engine not in ENGINES:
-                raise RpcError(INVALID_PARAMS, "engine must be one of %s" % (", ".join(ENGINES),))
-            if engine == "godot":
-                where.append("a.has_gltf_godot = 1")
-            else:
-                where.append("(a.has_gltf = 1 OR a.has_blend = 1)")
+            where.extend(self._engine_sql(engine))
+
+        match = _fts_match(query) if query else None
+        if query and match is None:
+            raise RpcError(INVALID_PARAMS,
+                           "query has no searchable tokens (2+ letters or digits); "
+                           "use family/type filters or a longer keyword",
+                           {"query": str(query)[:80]})
 
         clause = " AND ".join(where)
         if match:
-            sql = (self.ASSET_SELECT.replace(
+            sql = self.ASSET_SELECT.replace(
                 "FROM asset a", "FROM asset_fts JOIN asset a ON a.id = asset_fts.id")
-                + " WHERE asset_fts MATCH ? AND " + clause + " LIMIT 300")
+            sql += " WHERE asset_fts MATCH ? AND " + clause + " LIMIT 300"
             rows = self._rows(sql, [match] + params)
+            lexical = {r["id"]: abs(r["lexical"]) for r in self._rows(
+                "SELECT id, bm25(asset_fts) AS lexical FROM asset_fts WHERE asset_fts MATCH ? LIMIT 300",
+                (match,))}
         else:
-            sql = self.ASSET_SELECT + " WHERE " + clause + " ORDER BY a.tri_count IS NULL, a.tri_count LIMIT 300"
-            rows = self._rows(sql, params)
+            rows = self._rows(self.ASSET_SELECT + " WHERE " + clause +
+                              " ORDER BY a.tri_count IS NULL, a.tri_count, a.name LIMIT 300", params)
+            lexical = {}
 
         if not rows:
             return {"items": [], "count": 0,
-                    "note": "no match; relax family/type/max_tris or try a single keyword"}
+                    "note": "no match; relax family/type/max_tris/engine or try a single keyword"}
 
-        # Rank: 0.55 lexical + 0.30 use-case + 0.10 degree + 0.05 licence.
-        lex = {}
-        if match:
-            lex = {r["id"]: abs(r["lexical"]) for r in self._rows(
-                "SELECT id, bm25(asset_fts) AS lexical FROM asset_fts WHERE asset_fts MATCH ?", (match,))}
-        top_lex = max(lex.values()) if lex else 1.0
-        top_deg = max((self._degree(r["id"]) for r in rows), default=1) or 1
+        ids = [r["id"] for r in rows]
+        uc_map = self._use_case_scores_map(ids)
+        degrees = self._degrees(ids)
+        top_lex = max(lexical.values()) if lexical else 0.0
+        top_deg = max(degrees.values()) if degrees else 1
 
         items = []
         for row in rows:
-            uc = self._use_case_scores(row["id"])
-            uc_score = max(uc.values()) if uc else 0.0
-            lex_score = (lex.get(row["id"], 0.0) / top_lex) if lex else 0.0
-            score = 0.55 * lex_score + 0.30 * uc_score + 0.10 * (self._degree(row["id"]) / top_deg) + \
-                0.05 * (1.0 if row["redistribution_ok"] else 0.6)
+            use_cases = uc_map.get(row["id"], {})
+            uc_score = max(use_cases.values()) if use_cases else 0.0
+            lex_score = (lexical.get(row["id"], 0.0) / top_lex) if top_lex else 0.0
+            score = (0.55 * lex_score + 0.30 * uc_score +
+                     0.10 * (degrees.get(row["id"], 0) / top_deg) +
+                     0.05 * (1.0 if row["redistribution_ok"] else 0.6))
             why = []
-            if lex.get(row["id"]) is not None:
+            if row["id"] in lexical:
                 why.append("lexical")
-            if uc:
-                why.append("use-case: " + ", ".join(sorted(uc)))
-            if row["tri_count"] is not None:
-                why.append("%d tris" % row["tri_count"])
-            else:
-                why.append("tris unmeasured")
+            if use_cases:
+                why.append("use-case: " + ", ".join(sorted(use_cases)))
+            why.append("%d tris" % row["tri_count"] if row["tri_count"] else "tris unmeasured")
             items.append({
-                "id": row["id"],
-                "name": row["name"],
-                "family": row["family"],
-                "type": row["type"],
-                "tris": row["tri_count"],
-                "license": row["license_id"],
+                "id": row["id"], "name": row["name"], "family": row["family"],
+                "type": row["type"], "tris": row["tri_count"], "license": row["license_id"],
                 "redistributable": bool(row["redistribution_ok"]),
-                "score": round(score, 3),
-                "why": "; ".join(why),
+                "score": round(min(1.0, score), 3), "why": "; ".join(why),
             })
-        items.sort(key=lambda x: (-x["score"], x["tris"] if x["tris"] is not None else 10 ** 12))
+        items.sort(key=lambda x: (-x["score"], x["tris"] if x["tris"] else 10 ** 12))
         return {"items": items[:limit], "count": len(items), "truncated": len(items) > limit}
 
+    def _engine_sql(self, engine):
+        """Engine filter expressed as SQL facts, not as one flag.
+
+        Unity and Unreal import FBX and (in practice) glTF; neither reads a .blend
+        without Blender. Only models and scenes depend on the mesh formats, so
+        materials, HDRIs and node groups are not filtered by them.
+        """
+        if engine == "godot":
+            return ["(a.type NOT IN ('model','scene') OR a.has_gltf_godot = 1 OR a.has_gltf = 1)"]
+        return ["(a.type NOT IN ('model','scene') OR a.has_blend = 1 OR a.has_gltf = 1)"]
+
+    # --------------------------------------------------------------- use cases
     def fits_usecase(self, usecase, engine=None, max_tris=None, limit=DEFAULT_LIMIT):
         limit = _clamp(limit)
-        use = self._one("SELECT * FROM use_case WHERE id = ? OR name = ?",
-                        ("use_case:" + (usecase or ""), usecase))
-        if not use:
-            names = [r["name"] for r in self._rows("SELECT name FROM use_case ORDER BY name")]
-            raise RpcError(INVALID_PARAMS, "unknown use case: %s" % usecase,
-                           {"available": names})
         if engine and engine not in ENGINES:
             raise RpcError(INVALID_PARAMS, "engine must be one of %s" % (", ".join(ENGINES),))
+        if max_tris not in (None, ""):
+            max_tris = _int_arg(max_tris, "max_tris")
+        if not isinstance(usecase, str) or not usecase.strip():
+            raise RpcError(INVALID_PARAMS, "usecase must be a non-empty string")
+        name = usecase.strip()
+        use = self._one("SELECT * FROM use_case WHERE id = ? OR name = ?",
+                        ("use_case:" + name, name))
+        if not use:
+            names = [r["name"] for r in self._rows("SELECT name FROM use_case ORDER BY name")]
+            raise RpcError(INVALID_PARAMS, "unknown use case: %s" % name[:80],
+                           {"available": names})
 
         rows = self._rows(
             self.ASSET_SELECT.replace("FROM asset a", "FROM edge e JOIN asset a ON a.id = e.src_id")
-            + " WHERE e.rel = 'FITS_USECASE' AND e.dst_id = ? AND a.superseded_by IS NULL"
-            + " ORDER BY json_extract(e.props_json,'$.score') DESC, a.tri_count IS NULL, a.tri_count",
-            (use["id"],))
+            + " WHERE e.rel='FITS_USECASE' AND e.dst_id=? AND a.superseded_by IS NULL"
+              " AND a.access='free'", (use["id"],))
+        props = {}
+        for edge in self._rows("SELECT src_id, props_json FROM edge WHERE rel='FITS_USECASE' AND dst_id=?",
+                               (use["id"],)):
+            props[edge["src_id"]] = json.loads(edge["props_json"] or "{}")
 
-        excluded = []
-        items = []
+        items, excluded = [], []
         for row in rows:
-            if max_tris not in (None, "") and row["tri_count"] is not None and row["tri_count"] > int(max_tris):
-                excluded.append({"id": row["id"], "reason": "over tri budget (%d > %s)" % (row["tri_count"], max_tris)})
+            if max_tris is not None and row["tri_count"] and row["tri_count"] > max_tris:
+                excluded.append({"id": row["id"], "name": row["name"],
+                                 "reason": "over tri budget (%d > %d)" % (row["tri_count"], max_tris)})
                 continue
-            if engine == "godot" and not row["has_gltf_godot"]:
-                excluded.append({"id": row["id"], "reason": "no gltf_godot build: Godot would need Blender installed"})
+            compatibility = self._format_status(row, engine) if engine else None
+            if compatibility and compatibility["status"] == "block":
+                excluded.append({"id": row["id"], "name": row["name"], "reason": compatibility["note"]})
                 continue
-            props = {}
-            for e in self._rows("SELECT props_json FROM edge WHERE src_id=? AND dst_id=? AND rel='FITS_USECASE'",
-                                (row["id"], use["id"])):
-                props = json.loads(e["props_json"] or "{}")
             hand = handoff.for_family(row["family"]) or {}
-            items.append({
-                "id": row["id"],
-                "name": row["name"],
-                "family": row["family"],
-                "tris": row["tri_count"],
-                "use_case": use["name"],
-                "score": round(float(props.get("score") or 0.0), 3),
-                "basis": props.get("basis"),
-                "format_for_engine": (hand.get("formats") or {}).get(engine) if engine else None,
-                "nanite": hand.get("nanite"),
+            entry = {
+                "id": row["id"], "name": row["name"], "family": row["family"],
+                "tris": row["tri_count"], "use_case": use["name"],
+                "score": round(float(props.get(row["id"], {}).get("score") or 0.0), 3),
+                "basis": props.get(row["id"], {}).get("basis"),
                 "license": row["license_id"],
-            })
-        items.sort(key=lambda x: (-x["score"], x["tris"] if x["tris"] is not None else 10 ** 12))
+                "redistributable": bool(row["redistribution_ok"]),
+                "nanite": hand.get("nanite"),
+            }
+            if engine:
+                entry["format_for_engine"] = (hand.get("formats") or {}).get(engine)
+                entry["format_status"] = compatibility["status"]
+            items.append(entry)
+        items.sort(key=lambda x: (-x["score"], x["tris"] if x["tris"] else 10 ** 12))
         return {
             "use_case": {"name": use["name"], "goal": use["goal"],
                          "tri_budget": [use["tri_budget_min"], use["tri_budget_max"]],
@@ -286,160 +373,220 @@ class Catalog:
             "truncated": len(items) > limit,
         }
 
+    # ------------------------------------------------------------------- graph
     def neighbors(self, node_id, rel=None, depth=1):
-        try:
-            depth = max(1, min(2, int(depth)))
-        except (TypeError, ValueError):
-            raise RpcError(INVALID_PARAMS, "depth must be 1 or 2")
-        start = node_id if ":" in node_id else "asset:" + node_id
+        depth = _int_arg(depth, "depth", 1, 2)
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise RpcError(INVALID_PARAMS, "node_id must be a non-empty string")
+        start = node_id.strip()
+        if ":" not in start:
+            start = "asset:" + start
         known = self._one("SELECT id, type, label FROM node WHERE id = ?", (start,))
         if not known:
-            raise RpcError(RESOURCE_NOT_FOUND, "unknown node: %s" % node_id)
+            raise RpcError(RESOURCE_NOT_FOUND, "unknown node: %s" % start[:80])
 
         seen_nodes = {start: {"id": start, "type": known["type"], "label": known["label"]}}
-        seen_edges = []
-        frontier = [start]
+        seen_edges, seen_keys = [], set()
+        frontier, truncated = [start], False
         for _ in range(depth):
             nxt = []
             for current in frontier:
-                sql = ("SELECT src_id, rel, dst_id, props_json FROM edge WHERE src_id = ? OR dst_id = ?")
+                sql = "SELECT src_id, rel, dst_id, props_json FROM edge WHERE src_id = ? OR dst_id = ?"
                 params = [current, current]
                 if rel:
                     sql += " AND rel = ?"
                     params.append(rel)
-                for e in self._rows(sql, params):
-                    key = (e["src_id"], e["rel"], e["dst_id"])
-                    if key in {(x["src"], x["rel"], x["dst"]) for x in seen_edges}:
+                for edge in self._rows(sql, params):
+                    key = (edge["src_id"], edge["rel"], edge["dst_id"])
+                    if key in seen_keys:
                         continue
-                    seen_edges.append({"src": e["src_id"], "rel": e["rel"], "dst": e["dst_id"],
-                                       "props": json.loads(e["props_json"] or "{}")})
-                    other = e["dst_id"] if e["src_id"] == current else e["src_id"]
+                    seen_keys.add(key)
+                    seen_edges.append({"src": edge["src_id"], "rel": edge["rel"],
+                                       "dst": edge["dst_id"],
+                                       "props": json.loads(edge["props_json"] or "{}")})
+                    other = edge["dst_id"] if edge["src_id"] == current else edge["src_id"]
                     if other not in seen_nodes:
-                        meta = self._one("SELECT id, type, label FROM node WHERE id = ?", (other,))
+                        meta = self._one("SELECT id,type,label FROM node WHERE id = ?", (other,))
                         if meta:
-                            seen_nodes[other] = {"id": meta["id"], "type": meta["type"], "label": meta["label"]}
+                            seen_nodes[other] = {"id": meta["id"], "type": meta["type"],
+                                                 "label": meta["label"]}
                             nxt.append(other)
-                    if len(seen_nodes) >= MAX_NEIGHBOUR_NODES:
+                    if len(seen_nodes) >= MAX_NEIGHBOURS or len(seen_edges) >= MAX_NEIGHBOUR_EDGES:
+                        truncated = True
                         break
-                if len(seen_nodes) >= MAX_NEIGHBOUR_NODES:
+                if truncated:
                     break
             frontier = nxt
-            if not frontier or len(seen_nodes) >= MAX_NEIGHBOUR_NODES:
+            if not frontier or truncated:
                 break
-        return {"node": seen_nodes[start], "depth": depth,
-                "nodes": list(seen_nodes.values()), "edges": seen_edges,
-                "truncated": len(seen_nodes) >= MAX_NEIGHBOUR_NODES}
+        return {"node": seen_nodes[start], "depth": depth, "nodes": list(seen_nodes.values()),
+                "edges": seen_edges, "truncated": truncated}
 
     def similar(self, asset_id, k=5):
-        k = _clamp(k)
-        row = self._asset_row(asset_id)
-        mine_uc = self._use_case_scores(row["id"])
+        k = _clamp(k, 1, 20, 5)
+        row = self._resolve(asset_id)
+        mine = self._use_case_scores_map([row["id"]]).get(row["id"], {})
         pool = self._rows(
-            self.ASSET_SELECT + " WHERE a.family = ? AND a.id <> ? AND a.superseded_by IS NULL",
-            (row["family"], row["id"]))
-        mine_tris = row["tri_count"]
-        out = []
-        for cand in pool:
-            their_uc = self._use_case_scores(cand["id"])
-            shared = set(mine_uc) & set(their_uc)
-            uc_overlap = (len(shared) / max(1, len(set(mine_uc) | set(their_uc)))) if mine_uc else 0.0
-            if mine_tris and cand["tri_count"]:
-                ratio = min(mine_tris, cand["tri_count"]) / max(mine_tris, cand["tri_count"])
+            self.ASSET_SELECT + " WHERE a.family = ? AND a.id <> ? AND a.superseded_by IS NULL"
+                                " AND a.access = 'free'", (row["family"], row["id"]))
+        theirs = self._use_case_scores_map([r["id"] for r in pool])
+        items = []
+        for candidate in pool:
+            their = theirs.get(candidate["id"], {})
+            shared = set(mine) & set(their)
+            overlap = len(shared) / max(1, len(set(mine) | set(their))) if mine else 0.0
+            if row["tri_count"] and candidate["tri_count"]:
+                ratio = min(row["tri_count"], candidate["tri_count"]) / max(row["tri_count"], candidate["tri_count"])
             else:
                 ratio = 0.5
-            score = 0.6 * uc_overlap + 0.4 * ratio
             basis = []
             if shared:
                 basis.append("shared use case: " + ", ".join(sorted(shared)))
-            if mine_tris and cand["tri_count"]:
-                basis.append("tri ratio %.2f" % ratio)
-            out.append({
-                "id": cand["id"], "name": cand["name"], "family": cand["family"],
-                "tris": cand["tri_count"], "score": round(score, 3),
-                "basis": "; ".join(basis) or "same family, no measurement to compare",
-            })
-        out.sort(key=lambda x: -x["score"])
-        return {"asset": {"id": row["id"], "name": row["name"], "family": row["family"], "tris": row["tri_count"]},
-                "items": out[:k], "count": len(out),
-                "note": "computed on family + shared use case + tri ratio; no embeddings involved"}
+            basis.append("tri ratio %.2f" % ratio)
+            items.append({"id": candidate["id"], "name": candidate["name"],
+                          "family": candidate["family"], "tris": candidate["tri_count"],
+                          "score": round(min(1.0, 0.6 * overlap + 0.4 * ratio), 3),
+                          "basis": "; ".join(basis)})
+        items.sort(key=lambda x: -x["score"])
+        return {"asset": {"id": row["id"], "name": row["name"], "family": row["family"],
+                          "tris": row["tri_count"]},
+                "items": items[:k], "count": len(items),
+                "note": "computed from family, shared use cases and tri ratio; no embeddings"}
+
+    # ------------------------------------------------------------------ the gate
+    def _format_status(self, row, engine):
+        """How the asset reaches this engine, per the family handoff."""
+        family_formats = (handoff.for_family(row["family"]) or {}).get("formats") or {}
+        declared = family_formats.get(engine)
+        if row["type"] in ("material", "hdr", "nodegroup"):
+            if row["type"] == "nodegroup":
+                return {"status": "warn", "note": "node groups do not port: rebuild the effect in the "
+                                                  "engine (%s)" % (declared or "engine FX system")}
+            if row["type"] == "hdr":
+                return {"status": "pass", "note": "import as %s, never through FBX or glTF" % (declared or "hdr")}
+            return {"status": "pass" if (row["has_gltf"] or row["has_blend"]) else "warn",
+                    "note": "append as %s; procedural trees must be re-authored as engine shaders"
+                            % (declared or "material")}
+        if engine == "godot":
+            if row["has_gltf_godot"]:
+                return {"status": "pass", "note": "gltf_godot imports directly"}
+            if row["has_gltf"]:
+                return {"status": "warn", "note": "plain glTF works in Godot 4; the gltf_godot export is tuned"}
+            if row["has_blend"]:
+                return {"status": "warn", "note": "needs Blender installed so Godot can import the .blend"}
+            return {"status": "block", "note": "no glTF and no .blend to convert"}
+        if engine in ("unity", "unreal"):
+            if row["has_blend"] or row["has_gltf"]:
+                note = "export FBX from the .blend" if row["has_blend"] else "glTF via glTFast (Unity)"
+                if engine == "unreal" and not row["has_blend"]:
+                    note = "glTF import is experimental in UE5; prefer an FBX export"
+                return {"status": "pass", "note": note}
+            return {"status": "block", "note": "no source file to convert"}
+        return {"status": "pass", "note": "no engine requested"}
 
     def check_constraints(self, asset_id, engine=None, tri_budget=None, shipping="game",
                           texture_limit=None):
-        row = self._asset_row(asset_id)
+        row = self._resolve(asset_id)
         if engine and engine not in ENGINES:
             raise RpcError(INVALID_PARAMS, "engine must be one of %s" % (", ".join(ENGINES),))
-        if shipping not in ("game", "asset_pack"):
+        if shipping not in SHIPPING:
             raise RpcError(INVALID_PARAMS, "shipping must be 'game' or 'asset_pack'")
+        if tri_budget not in (None, ""):
+            tri_budget = _int_arg(tri_budget, "tri_budget")
+        if texture_limit not in (None, ""):
+            texture_limit = _int_arg(texture_limit, "texture_limit", 128, 16384)
+
         results = []
 
         def add(kind, status, measured, limit, note):
-            results.append({"constraint": kind, "status": status,
-                            "measured": measured, "limit": limit, "note": note})
+            results.append({"constraint": kind, "status": status, "measured": measured,
+                            "limit": limit, "note": note})
 
-        # poly budget
-        if tri_budget not in (None, ""):
-            budget = int(tri_budget)
-            if row["tri_count"] is None:
-                add("poly_budget", "unmeasured", None, budget,
-                    "the source publishes no face count for this type; measure after import")
-            elif row["tri_count"] > budget:
-                add("poly_budget", "warn", row["tri_count"], budget,
-                    "decimate or use a lower LOD before import")
-            else:
-                add("poly_budget", "pass", row["tri_count"], budget, "fits the budget")
+        # availability + licence: always evaluated
+        if row["access"] != "free":
+            add("access", "block", row["access"], "free",
+                "not a free asset: the catalogue is free-only, so this row needs review")
+        else:
+            add("access", "pass", "free", "free", "free to download")
 
-        # format for the target engine
-        if engine == "godot" and not row["has_gltf_godot"]:
-            add("format", "block", "blend-only" if not row["has_gltf"] else "gltf, no gltf_godot",
-                "gltf_godot",
-                "Godot needs Blender installed to import a .blend; export glTF yourself first")
-        elif engine and engine != "godot" and not (row["has_gltf"] or row["has_blend"]):
-            add("format", "block", "no usable format", "fbx via blender", "regenerate the export")
-        elif engine:
-            add("format", "pass", "gltf_godot" if row["has_gltf_godot"] else "blend",
-                (handoff.for_family(row["family"]) or {}).get("formats", {}).get(engine, "fbx"),
-                "export with the family settings in handoff")
-
-        # licence
-        if shipping == "asset_pack" and not row["redistribution_ok"]:
+        if row["license_status"] != "verified":
+            add("license", "unmeasured", row["license_status"], "verified",
+                "licence not verified against the source; a human must confirm before shipping")
+        elif not row["commercial_ok"]:
+            add("license", "block", row["license_id"], "commercial use",
+                "this licence does not allow commercial use")
+        elif shipping == "asset_pack" and not row["redistribution_ok"]:
             add("license", "block", row["license_id"], "redistributable",
                 "Royalty Free forbids reselling the asset or shipping it as an asset pack; "
                 "a cooked game build is allowed")
         else:
-            add("license", "pass", row["license_id"],
-                "redistribution" if shipping == "asset_pack" else "shipping inside a build",
-                "keep it out of a directly extractable folder in the shipped build")
+            note = "attribution required in the credits" if row["attribution_required"] \
+                else "no attribution required"
+            add("license", "pass" if not row["attribution_required"] else "warn",
+                row["license_id"], "shipping inside a build", note)
+
+        # poly budget
+        if tri_budget is not None:
+            if not row["tri_count"]:
+                add("poly_budget", "unmeasured", None, tri_budget,
+                    "no usable face count published; measure after import")
+            elif row["tri_count"] > tri_budget:
+                add("poly_budget", "warn", row["tri_count"], tri_budget,
+                    "decimate or pick a lower LOD before import")
+            else:
+                add("poly_budget", "pass", row["tri_count"], tri_budget, "fits the budget")
+
+        # engine format
+        if engine:
+            status = self._format_status(row, engine)
+            add("format", status["status"],
+                "gltf_godot" if row["has_gltf_godot"] else ("gltf" if row["has_gltf"]
+                                                            else ("blend" if row["has_blend"] else "none")),
+                (handoff.for_family(row["family"]) or {}).get("formats", {}).get(engine, "n/a"),
+                status["note"])
+            if engine == "unreal":
+                if row["family"] in handoff.TRANSLUCENT_FAMILIES:
+                    add("engine_version", "warn", row["family"], "opaque",
+                        "translucent materials cannot use Nanite and fall back to the default material")
+                else:
+                    add("engine_version", "pass", row["family"], "opaque", "Nanite-safe while opaque")
 
         # texture budget
-        if texture_limit not in (None, ""):
-            cap = int(texture_limit)
-            if row["texture_max"] is None:
-                add("texture", "unmeasured", None, cap, "resolution not published for this type")
-            elif row["texture_max"] > cap:
-                add("texture", "warn", row["texture_max"], cap, "downscale on import")
+        if texture_limit is not None:
+            if not row["texture_max"]:
+                add("texture", "unmeasured", None, texture_limit,
+                    "texture resolution not published for this type")
+            elif row["texture_max"] > texture_limit:
+                add("texture", "warn", row["texture_max"], texture_limit, "downscale on import")
             else:
-                add("texture", "pass", row["texture_max"], cap, "within budget")
+                add("texture", "pass", row["texture_max"], texture_limit, "within budget")
 
-        # nanite / translucency
-        if engine == "unreal":
-            if row["family"] in handoff.TRANSLUCENT_FAMILIES:
-                add("engine_version", "warn", row["family"], "opaque",
-                    "translucent materials cannot use Nanite and fall back to the default material")
-            else:
-                add("engine_version", "pass", row["family"], "opaque", "Nanite-safe while opaque")
+        optional = [r for r in results if r["constraint"] not in ("access", "license")]
+        ranked = max((r["status"] for r in results), key=lambda s: VERDICT_RANK[s])
+        if ranked == "block":
+            verdict = "block"                 # a blocker never hides behind an absent check
+        elif not optional:
+            verdict = "incomplete"            # only availability/licence were looked at
+        else:
+            verdict = ranked
+        return {
+            "asset": {"id": row["id"], "name": row["name"], "family": row["family"],
+                      "tris": row["tri_count"], "license": row["license_id"],
+                      "access": row["access"]},
+            "engine": engine, "shipping": shipping,
+            "verdict": verdict,
+            "verdict_note": {
+                "pass": "every evaluated constraint passed",
+                "warn": "usable with the warnings listed",
+                "unmeasured": "at least one constraint cannot be evaluated: measure it, do not assume",
+                "block": "do not ship or import as requested",
+                "incomplete": "no engine, tri budget or texture limit was supplied: nothing to gate",
+            }[verdict],
+            "constraints": results,
+            "evaluated": len(optional),
+        }
 
-        worst = "pass"
-        for r in results:
-            if r["status"] == "block":
-                worst = "block"
-                break
-            if r["status"] in ("warn", "unmeasured") and worst == "pass":
-                worst = r["status"]
-        return {"asset": {"id": row["id"], "name": row["name"], "family": row["family"],
-                          "tris": row["tri_count"], "license": row["license_id"]},
-                "engine": engine, "shipping": shipping,
-                "verdict": worst, "constraints": results}
-
+    # ------------------------------------------------------------------ status
     def status(self):
         meta = {r["key"]: r["value"] for r in self._rows("SELECT key,value FROM meta")}
         counts = {
@@ -450,45 +597,49 @@ class Catalog:
             "families": self._one("SELECT count(DISTINCT family) AS n FROM asset")["n"],
             "sources": self._one("SELECT count(*) AS n FROM asset_source")["n"],
             "fts_rows": self._one("SELECT count(*) AS n FROM asset_fts")["n"],
+            "measured_tris": self._one(
+                "SELECT count(*) AS n FROM asset WHERE tri_count IS NOT NULL AND tri_count > 0")["n"],
         }
-        invariants = {
-            "missing_license": self._one("SELECT count(*) AS n FROM v_invariant_missing_license")["n"],
-            "unknown_license": self._one("SELECT count(*) AS n FROM v_invariant_unknown_license")["n"],
-            "empty_usecase": self._one("SELECT count(*) AS n FROM v_invariant_empty_usecase")["n"],
-        }
-        families_in_db = {r["family"] for r in self._rows("SELECT DISTINCT family FROM asset")}
+        invariants, detail = {}, {}
+        for view in ("v_invariant_missing_license", "v_invariant_unknown_license",
+                     "v_invariant_empty_usecase", "v_invariant_asset_without_node"):
+            rows = self._rows("SELECT * FROM " + view + " LIMIT 5")
+            invariants[view] = self._one("SELECT count(*) AS n FROM " + view)["n"]
+            detail[view] = [dict(r) for r in rows]
+        fk = self._rows("PRAGMA foreign_key_check")
+        invariants["foreign_key_violations"] = len(fk)
+        families = {r["family"] for r in self._rows("SELECT DISTINCT family FROM asset")}
+        missing_handoff = sorted(f for f in families if not handoff.for_family(f))
         return {
             "server": "assetgraph-mcp",
-            "catalog": os.path.abspath(self.path),
+            "catalog": os.path.basename(self.path),
             "schema_version": self.schema_version,
             "last_verified": meta.get("last_verified_utc"),
             "counts": counts,
             "invariants": invariants,
-            "handoff_families": {"in_catalog": sorted(families_in_db),
-                                 "with_handoff": [f for f in sorted(families_in_db) if handoff.for_family(f)],
-                                 "missing_handoff": [f for f in sorted(families_in_db) if not handoff.for_family(f)]},
-            "ok": all(v == 0 for v in invariants.values()) and
-                  not [f for f in families_in_db if not handoff.for_family(f)],
+            "invariant_detail": detail,
+            "handoff_families": {"in_catalog": sorted(families),
+                                 "missing_handoff": missing_handoff},
+            "ok": all(v == 0 for v in invariants.values()) and not missing_handoff,
+            "read_only": True,
         }
 
-    # -------------------------------------------------------------- resources
+    # --------------------------------------------------------------- resources
     def asset_resource(self, ref):
-        row = self._asset_row(ref)
+        row = self._resolve(ref)
         data = self._asset_dict(row)
-        data["use_cases"] = self._use_case_scores(row["id"])
+        data["use_cases"] = self._use_case_scores_map([row["id"]]).get(row["id"], {})
         return data
 
     def license_resource(self, ref):
-        row = self._asset_row(ref)
+        row = self._resolve(ref)
         license_row = self._one("SELECT * FROM license WHERE id = ?", (row["license_id"],))
-        sources = self._rows(
-            "SELECT rel, dst_id FROM edge WHERE src_id = ? AND rel IN ('FROM_SOURCE','HAS_LICENSE')", (row["id"],))
+        if license_row is None:
+            raise RpcError(RESOURCE_NOT_FOUND, "asset %s references an unknown licence" % row["id"])
         return {
             "asset": {"id": row["id"], "name": row["name"]},
             "license": {
-                "id": license_row["id"],
-                "name": license_row["name"],
-                "url": license_row["url"],
+                "id": license_row["id"], "name": license_row["name"], "url": license_row["url"],
                 "commercial_ok": bool(license_row["commercial_ok"]),
                 "redistribution_ok": bool(license_row["redistribution_ok"]),
                 "attribution_required": bool(license_row["attribution_required"]),
@@ -497,21 +648,27 @@ class Catalog:
                 "status": row["license_status"],
             },
             "shipping_rules": {
-                "commercial_game": "allowed under both Blendkit licences",
-                "asset_pack_resale": "allowed for CC0 only"
-                if license_row["redistribution_ok"] else "forbidden under Royalty Free",
-                "extractable_in_build": "must not be directly extractable (Royalty Free FAQ)",
+                "commercial_game": "allowed" if license_row["commercial_ok"] else "not allowed",
+                "asset_pack_resale": "allowed (CC0)" if license_row["redistribution_ok"]
+                else "forbidden: Royalty Free does not allow resale of the asset in the same form",
+                "extractable_in_build": "keep the cooked build from exposing the raw asset "
+                                        "(Blendkit licensing FAQ)",
+                "trademark": "the licence grants no trademark rights; branded vehicles are "
+                             "geometry only (CC0 deed leaves patent and trademark rights untouched)",
             },
-            "edges": [{"rel": r["rel"], "to": r["dst_id"]} for r in sources],
+            "edges": [{"rel": r["rel"], "to": r["dst_id"]} for r in self._rows(
+                "SELECT rel, dst_id FROM edge WHERE src_id = ? "
+                "AND rel IN ('FROM_SOURCE','HAS_LICENSE')", (row["id"],))],
         }
 
     def provenance_resource(self, ref):
-        row = self._asset_row(ref)
-        src = self._one("SELECT * FROM asset_source WHERE id = ?",
-                        (row["current_source_id"],)) if row["current_source_id"] else None
+        row = self._resolve(ref)
+        src = self._one("SELECT * FROM asset_source WHERE id = ?", (row["current_source_id"],)) \
+            if row["current_source_id"] else None
         versions = self._rows(
-            "SELECT record_hash, fetched_at FROM asset_version WHERE asset_id = ? ORDER BY fetched_at DESC LIMIT 5",
-            (row["id"],))
+            "SELECT record_hash, fetched_at FROM asset_version WHERE asset_id = ? "
+            "ORDER BY fetched_at DESC LIMIT 5", (row["id"],))
+        record = self._one("SELECT record_hash FROM asset WHERE id = ?", (row["id"],))
         return {
             "asset": {"id": row["id"], "name": row["name"]},
             "source": None if src is None else {
@@ -520,18 +677,19 @@ class Catalog:
                 "fetched_at": src["fetched_at"], "snapshot_sha256": src["snapshot_sha256"],
                 "parser_version": src["parser_version"],
             },
-            "record_hash": (self._one("SELECT record_hash FROM asset WHERE id = ?",
-                                      (row["id"],)) or {"record_hash": None})["record_hash"],
+            "record_hash": (record or {})["record_hash"] if record else None,
             "versions": [dict(v) for v in versions],
-            "verified_on": "2026-12-28",
             "note": "re-ingest is idempotent: a row is rewritten only when its record_hash changes",
         }
 
     def usecase_resource(self, slug):
-        slug = slug.replace("use_case:", "")
-        use = self._one("SELECT * FROM use_case WHERE id = ? OR name = ?", ("use_case:" + slug, slug))
+        if not isinstance(slug, str) or not slug.strip():
+            raise RpcError(RESOURCE_NOT_FOUND, "empty use case URI")
+        name = slug.strip().replace("use_case:", "")
+        use = self._one("SELECT * FROM use_case WHERE id = ? OR name = ?",
+                        ("use_case:" + name, name))
         if not use:
-            raise RpcError(RESOURCE_NOT_FOUND, "unknown use case: %s" % slug)
+            raise RpcError(RESOURCE_NOT_FOUND, "unknown use case: %s" % name[:80])
         members = self._rows(
             "SELECT a.id, a.name, a.family, a.tri_count, e.props_json FROM edge e "
             "JOIN asset a ON a.id = e.src_id WHERE e.rel='FITS_USECASE' AND e.dst_id=? "
@@ -543,7 +701,8 @@ class Catalog:
             "formats": json.loads(use["formats_json"] or "[]"),
             "members": [{"id": m["id"], "name": m["name"], "family": m["family"],
                          "tris": m["tri_count"],
-                         "score": json.loads(m["props_json"] or "{}").get("score")} for m in members],
+                         "score": json.loads(m["props_json"] or "{}").get("score")}
+                        for m in members],
         }
 
     def stats_resource(self):
@@ -559,7 +718,7 @@ class Catalog:
             "gltf_godot": self._one("SELECT count(*) AS n FROM asset WHERE has_gltf_godot=1")["n"],
         }
         tris = self._one("SELECT count(*) AS n, min(tri_count) AS lo, max(tri_count) AS hi, "
-                         "avg(tri_count) AS mean FROM asset WHERE tri_count IS NOT NULL")
+                         "avg(tri_count) AS mean FROM asset WHERE tri_count IS NOT NULL AND tri_count > 0")
         return {
             "status": self.status(),
             "by_family": by_family, "by_license": by_license, "by_type": by_type,
@@ -575,12 +734,11 @@ class Catalog:
             "SELECT rel, count(*) AS n FROM edge GROUP BY rel ORDER BY n DESC")]
         return {
             "schema_version": self.schema_version,
-            "node_types": node_types,
-            "edge_types": rels,
+            "node_types": node_types, "edge_types": rels,
             "node_definition": "node(id, type, label); every typed table owns one node row",
-            "edge_definition": "edge(src_id, rel, dst_id, props_json) with a PRIMARY KEY on the first three",
-            "families": handoff.families(),
-            "engines": list(ENGINES),
+            "edge_definition": "edge(src_id, rel, dst_id, props_json), PK on the first three",
+            "families": handoff.families(), "engines": list(ENGINES),
+            "verdict_rank": VERDICT_RANK,
             "invariants": ["v_invariant_missing_license", "v_invariant_unknown_license",
-                           "v_invariant_empty_usecase"],
+                           "v_invariant_empty_usecase", "foreign_key_violations"],
         }

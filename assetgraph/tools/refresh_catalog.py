@@ -18,6 +18,7 @@ Usage:
 import argparse
 import csv
 import hashlib
+import re
 import json
 import os
 import sys
@@ -37,6 +38,8 @@ RAW_DIR = os.path.join(ROOT, "data", "raw")
 SEARCH = "https://www.blendkit.com/api/v1/search/"
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/126 Safari/537.36")
+ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
+MAX_RESPONSE_BYTES = 4 << 20
 FIELDS = ["asset_base_id", "asset_id", "name", "type", "family", "family_basis", "use_cases",
           "license", "access", "is_free", "face_count", "object_count", "dim_x", "dim_y", "dim_z",
           "tex_max", "has_gltf", "has_gltf_godot", "has_blend", "author", "version",
@@ -69,7 +72,11 @@ def fetch(url, attempts=3):
         request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
         try:
             with urllib.request.urlopen(request, timeout=25) as response:
-                return json.loads(response.read().decode())
+                raw = response.read(MAX_RESPONSE_BYTES)
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise RuntimeError("unexpected payload type: %s" % type(payload).__name__)
+            return payload
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last = exc
             time.sleep(1.5 + attempt)
@@ -129,18 +136,33 @@ def main(argv=None):
         raise SystemExit("no ids to refresh")
     os.makedirs(RAW_DIR, exist_ok=True)
 
-    rows, errors = [], []
+    previous = {}
+    if os.path.exists(args.csv):
+        with open(args.csv, newline="", encoding="utf-8") as fh:
+            previous = {r["asset_base_id"]: r for r in csv.DictReader(fh)}
+
+    rows, errors, kept = [], [], []
     for index, (base_id, requested_type) in enumerate(ids, start=1):
+        if not ID_RE.match(base_id or ""):
+            errors.append({"asset_base_id": str(base_id)[:40], "error": "not a valid asset id"})
+            continue
         url = SEARCH + "?" + urllib.parse.urlencode(
             {"query": "asset_base_id:" + base_id, "page_size": 1, "dict_parameters": 1})
         try:
             payload = fetch(url)
-        except RuntimeError as exc:
+        except (RuntimeError, UnicodeDecodeError) as exc:
             errors.append({"asset_base_id": base_id, "error": str(exc)})
+            if base_id in previous:
+                rows.append(previous[base_id])
+                kept.append(base_id)
             continue
-        results = payload.get("results") or []
-        if not results:
-            errors.append({"asset_base_id": base_id, "error": "no_result count=%s" % payload.get("count")})
+        results = payload.get("results")
+        if not isinstance(results, list) or not results:
+            errors.append({"asset_base_id": base_id,
+                           "error": "no_result count=%s" % payload.get("count")})
+            if base_id in previous:
+                rows.append(previous[base_id])
+                kept.append(base_id)
             continue
         record = results[0]
         blob = json.dumps(record, sort_keys=True).encode()
@@ -164,16 +186,24 @@ def main(argv=None):
         "gltf_godot": sum(1 for r in rows if r["has_gltf_godot"]),
         "dry_run": args.dry_run,
     }
-    if not args.dry_run and rows:
-        rows.sort(key=lambda r: (r["family"], r["name"].lower()))
-        with open(args.csv, "w", newline="", encoding="utf-8") as fh:
+    report["kept_previous"] = kept
+    if not args.dry_run and rows and not errors:
+        rows.sort(key=lambda r: (r["family"], (r["name"] or "").lower()))
+        tmp = args.csv + ".tmp"
+        with open(tmp, "w", newline="", encoding="utf-8") as fh:
             writer = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
+        os.replace(tmp, args.csv)
         report["csv"] = args.csv
         report["hint"] = "now run: python3 tools/build_catalog.py && python3 tools/build_viz.py"
+    if errors and not args.dry_run:
+        report["hint"] = ("errors present: the CSV was NOT rewritten. Re-run, or pass --dry-run "
+                          "to inspect the errors without touching the file.")
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0 if len(rows) else 1
+    if args.dry_run:
+        return 0 if rows else 1
+    return 0 if rows and not errors else 1
 
 
 if __name__ == "__main__":

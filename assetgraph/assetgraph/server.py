@@ -6,7 +6,7 @@ from . import PROTOCOL_VERSION, SERVER_NAME, SUPPORTED_PROTOCOL_VERSIONS, __vers
 from . import prompts as prompts_mod
 from . import resources as resources_mod
 from . import tools as tools_mod
-from .protocol import RpcError, METHOD_NOT_FOUND, INVALID_PARAMS, serve
+from .protocol import RpcError, METHOD_NOT_FOUND, INVALID_PARAMS, RESOURCE_NOT_FOUND, serve
 from .catalog import Catalog
 
 INSTRUCTIONS = (
@@ -14,12 +14,12 @@ INSTRUCTIONS = (
     "never imports, downloads or edits anything. Six tools: assetgraph-search (ranked search), "
     "assetgraph-fits-usecase (candidates for a use case, with exclusions and reasons), "
     "assetgraph-neighbors (graph walk), assetgraph-similar (swap candidates), "
-    "assetgraph-check-constraints (poly/format/licence/texture gate before import), assetgraph-status "
-    "(health and invariants). Resources: asset://<slug>, asset://<slug>/license, asset://<slug>/provenance, "
-    "usecase://<slug>, graph://schema, catalog://stats. Prompts: assetgraph-prototype-racing-level, "
-    "assetgraph-fps-kitbash, assetgraph-license-audit. Asset ids come from the graph only, never from "
-    "memory; a NULL triangle count means the source publishes none, so report it as unmeasured instead of "
-    "assuming it fits a budget."
+    "assetgraph-check-constraints (gate before import: pass, warn, unmeasured, block or incomplete), "
+    "assetgraph-status (health and invariants). Resources: asset://<slug>, asset://<slug>/license, "
+    "asset://<slug>/provenance, usecase://<name>, graph://schema, catalog://stats. Prompts: "
+    "assetgraph-prototype-racing-level, assetgraph-fps-kitbash, assetgraph-license-audit. Asset ids come "
+    "from the graph only, never from memory. `unmeasured` means the source publishes no number: report it "
+    "as unknown instead of assuming it fits. `incomplete` means you supplied no constraint to check."
 )
 
 
@@ -49,16 +49,15 @@ class Server:
             return {"prompts": prompts_mod.PROMPTS}
         if method == "prompts/get":
             return self.prompts_get(params)
-        if method == "logging/setLevel":
-            return {}          # accepted and ignored: logs are stderr-local
         raise RpcError(METHOD_NOT_FOUND, "method not found: %s" % method)
 
     # -------------------------------------------------------------- handlers
     def initialize(self, params):
         requested = (params or {}).get("protocolVersion")
-        version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
+        # The server implements exactly one revision; a client asking for another gets
+        # the supported one back and may disconnect if it cannot use it.
         return {
-            "protocolVersion": version,
+            "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {
                 "tools": {"listChanged": False},
                 "resources": {"subscribe": False, "listChanged": False},
@@ -70,35 +69,47 @@ class Server:
 
     def tools_call(self, params):
         name = (params or {}).get("name")
-        if not name:
+        if not isinstance(name, str) or not name:
             raise RpcError(INVALID_PARAMS, "tools/call requires a name")
-        args = params.get("arguments") or {}
-        payload = tools_mod.call(self.catalog, name, args)
-        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        return {
-            "content": [{"type": "text", "text": text}],
-            "structuredContent": payload,
-            "isError": False,
-        }
+        args = params.get("arguments")
+        if args is None:
+            args = {}
+        try:
+            payload = tools_mod.call(self.catalog, name, args)
+        except RpcError as err:
+            if err.code == INVALID_PARAMS:
+                raise                      # the request itself is wrong: protocol error
+            return self._tool_error(err)   # business failure: in-band, so the model can correct
+        except (LookupError, ValueError, TypeError) as exc:
+            return self._tool_error(RpcError(RESOURCE_NOT_FOUND, str(exc)))
+        text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+        return {"content": [{"type": "text", "text": text}],
+                "structuredContent": payload, "isError": False}
+
+    def _tool_error(self, err):
+        return {"content": [{"type": "text", "text": err.message}],
+                "structuredContent": {"error": err.message, "data": err.data},
+                "isError": True}
 
     def resources_read(self, params):
         uri = (params or {}).get("uri")
-        if not uri:
+        if not isinstance(uri, str) or not uri:
             raise RpcError(INVALID_PARAMS, "resources/read requires a uri")
-        payload = resources_mod.read(self.catalog, uri)
+        canonical, payload = resources_mod.read(self.catalog, uri)
         return {"contents": [{
-            "uri": uri,
+            "uri": canonical,
             "mimeType": resources_mod.MIME,
-            "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            "text": json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
         }]}
 
     def prompts_get(self, params):
         name = (params or {}).get("name")
-        if not name:
+        if not isinstance(name, str) or not name:
             raise RpcError(INVALID_PARAMS, "prompts/get requires a name")
         return prompts_mod.get(self.catalog, name, params.get("arguments") or {})
 
     # ------------------------------------------------------------------ run
     def run(self, transport=None):
-        return serve(self.dispatch, transport,
-                     on_error=lambda exc: print("assetgraph: %s" % exc, file=sys.stderr))
+        from .protocol import Transport
+        return serve(self.dispatch, transport or Transport(),
+                     on_error=lambda exc: print("assetgraph: %s" % type(exc).__name__, file=sys.stderr))

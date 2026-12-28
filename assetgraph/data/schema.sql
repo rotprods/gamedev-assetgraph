@@ -3,7 +3,7 @@
 -- Engine: SQLite 3.38+ (FTS5). One file, no server, no JVM.
 -- $ sqlite3 catalog.sqlite < schema.sql
 
-PRAGMA journal_mode = WAL;
+PRAGMA journal_mode = DELETE;   -- single file, no -wal: the server opens it read-only and immutable
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 
@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS edge (
   PRIMARY KEY (src_id, rel, dst_id)
 );
 CREATE INDEX IF NOT EXISTS edge_dst_idx ON edge(rel, dst_id);
+CREATE INDEX IF NOT EXISTS edge_dst_only_idx ON edge(dst_id);
+CREATE INDEX IF NOT EXISTS edge_src_only_idx ON edge(src_id);
 
 -- ---------------------------------------------------------------------------
 -- 2. Source + provenance (idempotent re-ingest)
@@ -95,7 +97,7 @@ CREATE TABLE IF NOT EXISTS asset (
   family            TEXT NOT NULL,           -- vehicle-hero, weapon-firearm, hdri-sky, ...
   family_basis      TEXT NOT NULL CHECK (family_basis IN ('rule:category','override:name','human','fallback')),
   summary           TEXT,
-  tri_count         INTEGER,                 -- Blendkit faceCount, NULL when not published
+  tri_count         INTEGER CHECK (tri_count IS NULL OR tri_count > 0),  -- NULL = not published; 0 is not a measurement
   object_count      INTEGER,
   dim_x             REAL, dim_y REAL, dim_z REAL,   -- metres
   size_bytes        INTEGER,
@@ -253,13 +255,16 @@ INSERT OR REPLACE INTO use_case(id, name, goal, tri_budget_min, tri_budget_max, 
 
 INSERT OR REPLACE INTO node(id, type, label) SELECT id, 'use_case', name FROM use_case;
 
+-- Only the rules the gate actually implements are seeded here; a rule that exists
+-- in the table but not in the code would be documentation pretending to be a check.
 INSERT OR REPLACE INTO asset_constraint(id, kind, expression, severity, applies_to_type) VALUES
-  ('constraint:tri-budget',      'poly_budget', 'asset.tri_count <= project.tri_budget',                      'warn',  'model'),
-  ('constraint:godot-needs-gltf','format',      'engine=godot AND asset.has_gltf = 1',                        'block', 'model'),
-  ('constraint:ue-units',        'scale',       'engine=unreal AND dims published in metres',                 'info',  'model'),
-  ('constraint:rf-redistribution','license',    'license.redistribution_ok = 1 OR asset shipped inside cooked build', 'block', 'model'),
-  ('constraint:nanite-opaque',   'engine_version','engine=unreal AND material translucent -> nanite off',     'warn',  'model'),
-  ('constraint:tex-budget',      'texture',     'asset.texture_max <= 2048 for props, <= 4096 for hero',     'warn',  'model');
+  ('constraint:access-free',      'license',      'asset.access = ''free''',                                    'block', 'model'),
+  ('constraint:license-commercial','license',     'license.commercial_ok = 1',                                  'block', 'model'),
+  ('constraint:license-resale',   'license',      'shipping = asset_pack AND license.redistribution_ok = 1',     'block', 'model'),
+  ('constraint:tri-budget',       'poly_budget',  'asset.tri_count IS NOT NULL AND asset.tri_count <= tri_budget','warn', 'model'),
+  ('constraint:engine-format',    'format',       'family handoff accepts the engine AND a source file exists',  'block', 'model'),
+  ('constraint:tex-budget',       'texture',      'asset.texture_max IS NOT NULL AND asset.texture_max <= limit','warn', 'model'),
+  ('constraint:nanite-opaque',    'engine_version','engine = unreal AND family is not translucent',              'warn',  'model');
 
 INSERT OR REPLACE INTO pipeline_step(id, name, ord, tool, notes) VALUES
   ('pipeline_step:search',    'search_assets',      1, 'assetgraph-mcp', 'family / use case / tri budget'),
@@ -272,9 +277,24 @@ INSERT OR REPLACE INTO pipeline_step(id, name, ord, tool, notes) VALUES
 -- ---------------------------------------------------------------------------
 -- 6. Integrity invariants (run in CI; these must return 0 rows)
 -- ---------------------------------------------------------------------------
--- orphan assets (no licence edge)
+-- an asset must carry exactly one HAS_LICENSE edge, and it must match the column:
+-- the graph is what resources report, the column is what the gate reads, so a mismatch
+-- would let the two disagree silently.
 CREATE VIEW IF NOT EXISTS v_invariant_missing_license AS
-  SELECT a.id FROM asset a WHERE a.license_id IS NULL;
+  SELECT a.id AS id, 'no HAS_LICENSE edge' AS problem FROM asset a
+   WHERE NOT EXISTS (SELECT 1 FROM edge e WHERE e.src_id = a.id AND e.rel = 'HAS_LICENSE')
+  UNION ALL
+  SELECT a.id, 'HAS_LICENSE edge disagrees with asset.license_id' FROM asset a
+   WHERE EXISTS (SELECT 1 FROM edge e WHERE e.src_id = a.id AND e.rel = 'HAS_LICENSE'
+                   AND e.dst_id <> 'license:' || a.license_id)
+  UNION ALL
+  SELECT a.id, 'more than one HAS_LICENSE edge' FROM asset a
+   WHERE (SELECT count(*) FROM edge e WHERE e.src_id = a.id AND e.rel = 'HAS_LICENSE') > 1;
+
+-- every asset must own its node row, or the graph and the table disagree
+CREATE VIEW IF NOT EXISTS v_invariant_asset_without_node AS
+  SELECT a.id AS id, a.name AS problem FROM asset a
+   WHERE NOT EXISTS (SELECT 1 FROM node n WHERE n.id = a.id);
 
 -- assets marked free that a human must re-check because the licence is unknown
 CREATE VIEW IF NOT EXISTS v_invariant_unknown_license AS

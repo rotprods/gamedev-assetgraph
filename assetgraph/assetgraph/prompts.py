@@ -45,6 +45,14 @@ PROMPTS = [
     },
 ]
 
+REQUIRED_ARGS = {
+    "assetgraph-prototype-racing-level": ["engine"],
+    "assetgraph-fps-kitbash": ["engine"],
+    "assetgraph-license-audit": [],
+}
+
+_ARG_NAMES = {p["name"]: {a["name"] for a in p["arguments"]} for p in PROMPTS}
+
 _ORDER = (
     "Order of work, do not skip steps and do not invent asset ids:\n"
     "1. assetgraph-fits-usecase (or assetgraph-search) to get candidates with their score and `why`.\n"
@@ -74,10 +82,19 @@ def _handoff_table(families):
 
 
 def get(catalog, name, args):
-    if name not in {p["name"] for p in PROMPTS}:
-        raise RpcError(INVALID_PARAMS, "unknown prompt: %s" % name,
-                       {"available": [p["name"] for p in PROMPTS]})
-    args = args or {}
+    if name not in _ARG_NAMES:
+        raise RpcError(INVALID_PARAMS, "unknown prompt: %s" % str(name)[:80],
+                       {"available": sorted(_ARG_NAMES)})
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise RpcError(INVALID_PARAMS, "prompt arguments must be an object")
+    unknown = sorted(set(args) - _ARG_NAMES[name])
+    if unknown:
+        raise RpcError(INVALID_PARAMS, "unknown argument(s) for %s: %s" % (name, ", ".join(unknown)))
+    missing = [a for a in REQUIRED_ARGS[name] if args.get(a) in (None, "")]
+    if missing:
+        raise RpcError(INVALID_PARAMS, "missing required argument(s): %s" % ", ".join(missing))
 
     if name == "assetgraph-prototype-racing-level":
         engine = args.get("engine") or "unity"
@@ -87,7 +104,7 @@ def get(catalog, name, args):
         text = (
             "Build a playable prototype of a racing level in %s from the free catalogue in this graph.\n\n"
             "%s"
-            "4. Keep the total under %s triangles: one hero car, 8-16 road or track segments, barriers, "
+            "6. Keep the total under %s triangles: one hero car, 8-16 road or track segments, barriers, "
             "and at most one environment scene as a backdrop.\n\n"
             "Budget reference for racing-level-kitbash: %s\n\n"
             "Family handoff (format per engine, tri ranges, collision, Nanite):\n%s\n\n"
@@ -107,7 +124,7 @@ def get(catalog, name, args):
         text = (
             "Do the first-person prop pass in %s with free assets from this graph.\n\n"
             "%s"
-            "4. Viewmodels stay under %s triangles; world pickups under 8000. Pivot at the grip, barrel on the "
+            "6. Viewmodels stay under %s triangles; world pickups under 8000. Pivot at the grip, barrel on the "
             "forward axis, one box collider each, no Nanite on sights or lasers.\n\n"
             "Family handoff:\n%s\n\n"
             "Report: asset id, tris, collider type, licence, and anything you rejected with the reason "
@@ -122,6 +139,10 @@ def get(catalog, name, args):
     text = (
         "Audit the licences of %s.\n\n"
         "Shipping target: %s.\n\n"
+        "Order of work:\n"
+        "1. assetgraph-status for the catalogue count and health.\n"
+        "2. asset://<slug>/license for every asset in scope.\n"
+        "3. assetgraph-check-constraints with the shipping target for each verdict.\n"
         "For each asset read `asset://<slug>/license` and report: licence id, commercial use, resale of the "
         "asset itself, attribution, and the shipping verdict.\n"
         "Rules you must apply, from the Blendkit licence pages:\n"

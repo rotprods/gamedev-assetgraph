@@ -87,13 +87,19 @@ class CatalogTests(unittest.TestCase):
         result = self.catalog.search(query="rock", license_ok=True, limit=50)
         self.assertTrue(all(i["redistributable"] for i in result["items"]))
 
-    def test_search_engine_godot_requires_gltf_godot(self):
+    def test_search_engine_godot_requires_a_godot_importable_file(self):
         result = self.catalog.search(family="vehicle-hero", engine="godot", limit=50)
         self.assertTrue(result["items"])
         for item in result["items"]:
             row = self.catalog.conn.execute(
-                "SELECT has_gltf_godot FROM asset WHERE id=?", (item["id"],)).fetchone()
-            self.assertEqual(row["has_gltf_godot"], 1, item["name"])
+                "SELECT has_gltf, has_gltf_godot, type FROM asset WHERE id=?", (item["id"],)).fetchone()
+            if row["type"] in ("model", "scene"):
+                self.assertTrue(row["has_gltf"] or row["has_gltf_godot"], item["name"])
+
+    def test_search_engine_is_not_applied_to_non_mesh_types(self):
+        # an HDRI has no glTF and Godot imports .hdr fine: it must not be filtered out
+        result = self.catalog.search(type="hdr", engine="godot", limit=50)
+        self.assertTrue(result["items"])
 
     def test_search_rejects_unknown_engine(self):
         with self.assertRaises(RpcError):
@@ -177,15 +183,30 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(poly["status"], "unmeasured")
         self.assertIsNone(poly["measured"])
 
-    def test_constraint_godot_block_on_blend_only(self):
+    def test_constraint_godot_blend_only_warns_with_the_real_reason(self):
         row = self.catalog.conn.execute(
-            "SELECT id FROM asset WHERE has_gltf_godot=0 LIMIT 1").fetchone()
+            "SELECT id FROM asset WHERE has_gltf_godot=0 AND has_gltf=0 AND has_blend=1 "
+            "AND type='model' LIMIT 1").fetchone()
         if row is None:
-            self.skipTest("every asset has gltf_godot")
+            self.skipTest("no blend-only model in the catalogue")
         result = self.catalog.check_constraints(row["id"], engine="godot")
         fmt = [c for c in result["constraints"] if c["constraint"] == "format"][0]
-        self.assertEqual(fmt["status"], "block")
-        self.assertEqual(result["verdict"], "block")
+        self.assertEqual(fmt["status"], "warn")
+        self.assertIn("Blender", fmt["note"])
+
+    def test_constraint_hdri_is_not_blocked_by_godot(self):
+        row = self.catalog.conn.execute(
+            "SELECT id FROM asset WHERE type='hdr' LIMIT 1").fetchone()
+        result = self.catalog.check_constraints(row["id"], engine="godot")
+        fmt = [c for c in result["constraints"] if c["constraint"] == "format"][0]
+        self.assertEqual(fmt["status"], "pass")
+        self.assertNotIn("Blender", fmt["note"])
+
+    def test_constraint_without_any_limit_is_incomplete_not_pass(self):
+        row = self.catalog.conn.execute("SELECT id FROM asset LIMIT 1").fetchone()
+        result = self.catalog.check_constraints(row["id"])
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertEqual(result["evaluated"], 0)
 
     # --------------------------------------------------------------- status
     def test_status_reports_health(self):
@@ -194,6 +215,22 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(status["counts"]["assets"], 114)
         self.assertEqual(sum(status["invariants"].values()), 0)
         self.assertEqual(status["handoff_families"]["missing_handoff"], [])
+        self.assertIn("foreign_key_violations", status["invariants"])
+        self.assertIn("v_invariant_asset_without_node", status["invariants"])
+
+    def test_non_ascii_query_is_rejected_not_ignored(self):
+        with self.assertRaises(RpcError) as ctx:
+            self.catalog.search(query="日本語")
+        self.assertEqual(ctx.exception.code, -32602)
+
+    def test_ambiguous_reference_lists_candidates(self):
+        with self.assertRaises(RpcError) as ctx:
+            self.catalog._resolve("car")
+        self.assertIn("candidates", ctx.exception.data)
+
+    def test_wildcards_do_not_match_everything(self):
+        with self.assertRaises(RpcError):
+            self.catalog._resolve("%")
 
     # ------------------------------------------------------------ resources
     def test_resources_read_every_template(self):
@@ -201,8 +238,9 @@ class CatalogTests(unittest.TestCase):
         for uri in ("asset://" + slug, "asset://" + slug + "/license",
                     "asset://" + slug + "/provenance", "usecase://racing-level-kitbash",
                     "graph://schema", "catalog://stats"):
-            payload = resources.read(self.catalog, uri)
+            canonical, payload = resources.read(self.catalog, uri)
             self.assertIsInstance(payload, dict, uri)
+            self.assertTrue(canonical.startswith(("asset://", "usecase://", "graph://", "catalog://")))
 
     def test_unknown_resource_is_32002(self):
         with self.assertRaises(RpcError) as ctx:
@@ -214,7 +252,7 @@ class CatalogTests(unittest.TestCase):
             "SELECT a.id FROM asset a JOIN license l ON l.id=a.license_id "
             "WHERE l.redistribution_ok=0 LIMIT 1").fetchone()
         slug = row["id"].split(":")[1]
-        payload = resources.read(self.catalog, "asset://" + slug + "/license")
+        _, payload = resources.read(self.catalog, "asset://" + slug + "/license")
         self.assertEqual(payload["license"]["redistribution_ok"], False)
         self.assertIn("forbidden", payload["shipping_rules"]["asset_pack_resale"])
 
