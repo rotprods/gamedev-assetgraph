@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AssetGraph — grafo de assets gratuitos para game dev</title>
+<style>
+  :root{
+    --bg:#0b1120; --bg2:#0f172a; --panel:#111c33; --line:#1e293b;
+    --ink:#e2e8f0; --muted:#94a3b8; --dim:#64748b;
+    --asset:#94a3b8; --family:#f59e0b; --usecase:#38bdf8; --license:#a78bfa;
+    --engine:#34d399; --format:#fb7185; --ok:#22c55e; --warn:#f59e0b; --block:#ef4444;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink);font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden}
+  #app{display:grid;grid-template-rows:auto auto 1fr;height:100%}
+  header{padding:14px 18px 6px}
+  h1{margin:0;font-size:17px;letter-spacing:.2px}
+  h1 span{color:var(--family)}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .chip{border:1px solid var(--line);background:var(--bg2);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--muted)}
+  .chip b{color:var(--ink);font-weight:600}
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 18px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:rgba(15,23,42,.6)}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:transparent;color:var(--muted);border:0;padding:6px 12px;font-size:12.5px;cursor:pointer}
+  .seg button[aria-pressed="true"]{background:#1d4ed8;color:#fff}
+  select,input[type=search]{background:var(--bg2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12.5px;max-width:210px}
+  input[type=range]{width:170px;accent-color:#38bdf8}
+  .btn{background:var(--bg2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12.5px;cursor:pointer}
+  .btn:hover,.seg button:hover{border-color:#334155;color:#fff}
+  .btn[aria-pressed="true"]{background:#1e293b;border-color:#475569}
+  .grow{flex:1}
+  .hint{color:var(--dim);font-size:11.5px}
+  main{position:relative;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;cursor:grab}
+  canvas.dragging{cursor:grabbing}
+  .overlay{position:absolute;background:rgba(17,28,51,.92);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(6px)}
+  #legend{left:14px;bottom:14px;padding:10px 12px;font-size:12px;max-width:270px}
+  #legend div.row{display:flex;align-items:center;gap:7px;margin:2px 0;cursor:pointer;color:var(--muted)}
+  #legend div.row[aria-pressed="true"]{color:var(--ink)}
+  #legend .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+  #legend .n{margin-left:auto;color:var(--dim);font-variant-numeric:tabular-nums}
+  #hud{right:14px;bottom:14px;padding:6px 10px;font-size:11.5px;color:var(--muted)}
+  #panel{position:absolute;top:12px;right:12px;width:330px;max-height:calc(100% - 24px);overflow:auto;padding:14px;display:none}
+  #panel.show{display:block}
+  #panel h2{margin:0 0 2px;font-size:15px;line-height:1.25}
+  #panel .kind{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim)}
+  #panel .kv{display:grid;grid-template-columns:88px 1fr;gap:3px 8px;margin:10px 0;font-size:12.5px}
+  #panel .kv dt{color:var(--dim)}
+  #panel .kv dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+  #panel .tag{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin:2px 3px 0 0;font-size:11.5px;color:var(--muted)}
+  #panel a{color:#7dd3fc}
+  #panel .close{position:absolute;top:8px;right:10px;background:none;border:0;color:var(--dim);font-size:16px;cursor:pointer}
+  #panel img{width:100%;border-radius:8px;border:1px solid var(--line);margin-top:8px;background:#0b1120}
+  #panel ul{margin:6px 0 0;padding-left:16px;color:var(--muted);font-size:12.5px}
+  #panel li{margin:2px 0}
+  .badge{display:inline-block;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:600}
+  .badge.ok{background:rgba(34,197,94,.15);color:#4ade80}
+  .badge.warn{background:rgba(245,158,11,.15);color:#fbbf24}
+  .badge.block{background:rgba(239,68,68,.15);color:#f87171}
+  #tip{position:absolute;pointer-events:none;display:none;max-width:280px;padding:7px 9px;border-radius:8px;
+       background:rgba(2,6,23,.94);border:1px solid #334155;color:var(--ink);font-size:12px;line-height:1.35;z-index:6;
+       box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  #tip b{display:block;font-size:12.5px;margin-bottom:2px}
+  #tip span{color:var(--muted)}
+  #legend hr{border:0;border-top:1px solid var(--line);margin:7px 0}
+  #legend .eline{display:flex;align-items:center;gap:7px;color:var(--dim);font-size:11.5px;margin:2px 0}
+  #legend .eline i{display:block;width:16px;height:0;border-top:2px solid;flex:0 0 auto}
+  #empty{position:absolute;inset:0;display:none;place-items:center;color:var(--dim);font-size:13px}
+  #empty.show{display:grid}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Asset<span>Graph</span> · grafo de conocimiento de assets gratuitos</h1>
+    <div class="sub">114 assets de Blendkit verificados el 2026-12-28 · familias, casos de uso, formatos y licencias en un solo grafo consultable</div>
+    <div class="chips" id="chips"></div>
+  </header>
+
+  <div class="bar">
+    <div class="seg" role="group" aria-label="Vista">
+      <button id="m-overview" aria-pressed="true">Resumen</button>
+      <button id="m-full" aria-pressed="false">Catálogo completo</button>
+    </div>
+    <select id="f-family" aria-label="Familia"><option value="">Todas las familias</option></select>
+    <select id="f-usecase" aria-label="Caso de uso"><option value="">Todos los casos de uso</option></select>
+    <select id="f-license" aria-label="Licencia"><option value="">Todas las licencias</option></select>
+    <label class="hint" for="f-tris">máx. tris</label>
+    <input id="f-tris" type="range" min="0" max="100" value="100" aria-label="Presupuesto máximo de triángulos">
+    <span class="hint" id="tris-label">sin límite</span>
+    <input id="f-q" type="search" placeholder="buscar asset…" aria-label="Buscar asset">
+    <span class="grow"></span>
+    <button class="btn" id="b-pause" aria-pressed="false">Pausar</button>
+    <button class="btn" id="b-fit">Ajustar</button>
+    <button class="btn" id="b-reset">Reiniciar vista</button>
+    <button class="btn" id="b-png">PNG</button>
+  </div>
+
+  <main id="stage">
+    <canvas id="c"></canvas>
+    <div id="legend" class="overlay" aria-label="Leyenda"></div>
+    <div id="hud" class="overlay">arrastra para mover · rueda para zoom · clic en un nodo para aislarlo</div>
+    <div id="panel" class="overlay" role="dialog" aria-live="polite">
+      <button class="close" id="panel-close" aria-label="Cerrar">×</button>
+      <div id="panel-body"></div>
+    </div>
+    <div id="tip"></div>
+    <div id="empty">ningún asset entra con estos filtros — sube el presupuesto o limpia la búsqueda</div>
+  </main>
+</div>
+
+<script>
+const DATA = __ASSETGRAPH_DATA__;
+
+/* ------------------------------------------------------------------ setup */
+const COLORS = {asset:'#94a3b8', family:'#f59e0b', usecase:'#38bdf8', license:'#a78bfa', engine:'#34d399', format:'#fb7185'};
+const TYPE_LABEL = {asset:'assets', family:'familias', usecase:'casos de uso', license:'licencias', engine:'motores', format:'formatos'};
+const REL_LABEL = {MEMBER_OF:'pertenece a', FITS_USECASE:'encaja en', LICENSED:'licencia', FAMILY_FITS:'familia usada en', FAMILY_FORMAT:'formato disponible', FAMILY_ENGINE:'importable en', USECASE_FORMAT:'formato exigido'};
+
+const nodes = DATA.nodes.map(n => Object.assign({}, n, {vx:0, vy:0, alpha:1, dim:false}));
+const index = new Map(nodes.map(n => [n.id, n]));
+const links = DATA.links.map(l => ({source:l.source, target:l.target, rel:l.rel, weight:l.weight || 1,
+                                    s:index.get(l.source), t:index.get(l.target)})).filter(l => l.s && l.t);
+
+const state = {
+  mode: 'overview',
+  family: '', usecase: '', license: '',
+  maxTris: Infinity, query: '',
+  selected: null, hovered: null, hidden: new Set(),
+  paused: false, view: {k:1, tx:0, ty:0}, dragging: false
+};
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = Math.min(2, window.devicePixelRatio || 1);
+
+function resize(){
+  const r = canvas.getBoundingClientRect();
+  W = r.width; H = r.height;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+
+/* --------------------------------------------------------------- geometry */
+function radius(n){
+  if (n.type === 'asset'){
+    if (n.tris == null) return 3.4;
+    return 3.2 + Math.min(6, Math.log10(Math.max(10, n.tris)) - 1.2);
+  }
+  if (n.type === 'family') return 9 + Math.min(7, Math.sqrt(n.count || 1));
+  if (n.type === 'usecase') return 9;
+  return 7;
+}
+
+function initialLayout(){
+  const groups = {family:[], usecase:[], license:[], engine:[], format:[], asset:[]};
+  nodes.forEach(n => groups[n.type].push(n));
+  const cx = W / 2, cy = H / 2;
+  const ring = (list, rad, jitter) => {
+    list.forEach((n, i) => {
+      const a = (i / Math.max(1, list.length)) * Math.PI * 2 - Math.PI / 2;
+      n.x = cx + Math.cos(a) * rad + (Math.random() - .5) * jitter;
+      n.y = cy + Math.sin(a) * rad + (Math.random() - .5) * jitter;
+      n.vx = n.vy = 0;
+    });
+  };
+  const base = Math.min(W, H);
+  ring(groups.family, base * 0.16, 16);
+  ring(groups.usecase, base * 0.30, 18);
+  ring(groups.license, base * 0.40, 8);
+  ring(groups.engine, base * 0.44, 8);
+  ring(groups.format, base * 0.46, 8);
+
+  // each asset starts beside the family it belongs to, so the full view keeps the
+  // family structure instead of turning into a ring of anonymous dots
+  groups.asset.forEach(n => {
+    const fam = index.get('family:' + n.family);
+    const a = Math.random() * Math.PI * 2;
+    const r = 30 + Math.random() * 55;
+    n.x = (fam ? fam.x : cx) + Math.cos(a) * r;
+    n.y = (fam ? fam.y : cy) + Math.sin(a) * r;
+    n.vx = n.vy = 0;
+  });
+}
+
+/* ------------------------------------------------------------------ force */
+let cool = 1;
+function tick(){
+  const visible = nodes.filter(n => isVisible(n));
+  const set = new Set(visible.map(n => n.id));
+  const active = links.filter(l => set.has(l.s.id) && set.has(l.t.id));
+
+  for (let i = 0; i < visible.length; i++){
+    const a = visible[i];
+    for (let j = i + 1; j < visible.length; j++){
+      const b = visible[j];
+      let dx = b.x - a.x, dy = b.y - a.y;
+      let d2 = dx*dx + dy*dy;
+      if (d2 > 240000) continue;
+      if (d2 < 0.01){ dx = (Math.random()-.5); dy = (Math.random()-.5); d2 = 0.01; }
+      const d = Math.sqrt(d2);
+      const hub = a.type !== 'asset' && b.type !== 'asset';
+      const rep = (a.type === 'asset' && b.type === 'asset') ? 520 : (hub ? 15000 : 2400);
+      const f = rep / d2;
+      const fx = (dx / d) * f, fy = (dy / d) * f;
+      a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
+    }
+  }
+
+  const REST = {MEMBER_OF: 46, FITS_USECASE: 150, LICENSED: 70, FAMILY_FITS: 190, FAMILY_FORMAT: 150,
+                FAMILY_ENGINE: 210, USECASE_FORMAT: 170, FAMILY_LICENSE: 120};
+  active.forEach(l => {
+    const rest = REST[l.rel] || 110;
+    let dx = l.t.x - l.s.x, dy = l.t.y - l.s.y;
+    const d = Math.max(1, Math.hypot(dx, dy));
+    const f = (d - rest) * 0.012 * (l.rel === 'MEMBER_OF' ? 1.4 : 1);
+    const fx = (dx / d) * f, fy = (dy / d) * f;
+    l.s.vx += fx; l.s.vy += fy; l.t.vx -= fx; l.t.vy -= fy;
+  });
+
+  const cx = W / 2, cy = H / 2;
+  visible.forEach(n => {
+    n.vx += (cx - n.x) * 0.0016;
+    n.vy += (cy - n.y) * 0.0016;
+    n.vx *= 0.86; n.vy *= 0.86;
+    n.x += Math.max(-14, Math.min(14, n.vx));
+    n.y += Math.max(-14, Math.min(14, n.vy));
+  });
+  cool = Math.max(0.25, cool * 0.996);
+}
+
+/* ---------------------------------------------------------------- filters */
+function effectiveUseCases(){
+  if (!state.usecase) return null;
+  return new Set([state.usecase]);
+}
+
+function isVisible(n){
+  if (state.hidden.has(n.type)) return false;
+  if (n.type === 'asset'){
+    if (state.mode === 'overview') return false;
+    if (state.family && n.family !== state.family) return false;
+    if (state.license && n.license !== state.license) return false;
+    if (state.maxTris !== Infinity && n.tris != null && n.tris > state.maxTris) return false;
+    const uc = effectiveUseCases();
+    if (uc && !n.usecases.some(u => uc.has(u.name))) return false;
+    if (state.query){
+      const q = state.query.toLowerCase();
+      if (n.label.toLowerCase().indexOf(q) === -1 && n.family.indexOf(q) === -1) return false;
+    }
+    return true;
+  }
+  if (state.mode === 'overview') return true;
+  if (state.family && n.type === 'family' && n.id !== 'family:' + state.family) return false;
+  if (state.usecase && n.type === 'usecase' && n.id !== 'usecase:' + state.usecase) return false;
+  if (state.license && n.type === 'license' && n.id !== 'license:' + state.license) return false;
+  if (state.query && n.type !== 'asset'){
+    const q = state.query.toLowerCase();
+    if (String(n.label).toLowerCase().indexOf(q) === -1) return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ render */
+function applyView(){
+  const {k, tx, ty} = state.view;
+  ctx.setTransform(DPR * k, 0, 0, DPR * k, DPR * tx, DPR * ty);
+}
+
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b1120';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  applyView();
+
+  const visible = nodes.filter(n => isVisible(n));
+  const set = new Set(visible.map(n => n.id));
+  const ego = state.selected ? egoSet(state.selected) : null;
+
+  // links
+  links.forEach(l => {
+    if (!set.has(l.s.id) || !set.has(l.t.id)) return;
+    const inEgo = ego && (ego.has(l.s.id) || ego.has(l.t.id)) && (ego.has(l.s.id) && ego.has(l.t.id));
+    const base = state.mode === 'overview' ? 0.30 : 0.16;
+    const relScale = (l.rel === 'MEMBER_OF' ? 0.55 : (l.rel === 'LICENSED' ? 0.4 : 1));
+    const alpha = ego && !inEgo ? 0.04 : base * relScale * Math.min(1, 0.35 + l.weight);
+    ctx.strokeStyle = l.rel === 'FITS_USECASE' ? 'rgba(56,189,248,' + alpha + ')' :
+                      l.rel === 'MEMBER_OF' ? 'rgba(148,163,184,' + alpha * 0.8 + ')' :
+                      (l.rel === 'LICENSED' || l.rel === 'FAMILY_LICENSE') ? 'rgba(167,139,250,' + alpha + ')' :
+                      'rgba(148,163,184,' + alpha * 0.7 + ')';
+    ctx.lineWidth = (l.rel === 'FITS_USECASE' || l.rel === 'MEMBER_OF') ? 1.1 : 0.8;
+    ctx.beginPath(); ctx.moveTo(l.s.x, l.s.y); ctx.lineTo(l.t.x, l.t.y); ctx.stroke();
+  });
+
+  // labels are drawn in a second pass so they can avoid each other
+  const labels = [];
+  // nodes
+  visible.forEach(n => {
+    const focused = !ego || ego.has(n.id);
+    const r = radius(n);
+    ctx.globalAlpha = focused ? 1 : 0.14;
+    ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[n.type];
+    ctx.fill();
+    if (n.type !== 'asset' || n === state.selected){
+      ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(11,17,32,.9)'; ctx.stroke();
+    }
+    if (n === state.selected){
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 6, 0, Math.PI * 2);
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.4; ctx.stroke();
+    }
+    const showLabel = n.type !== 'asset'
+      || (state.mode === 'full' && (state.view.k > 1.5 || n === state.hovered || n === state.selected));
+    if (showLabel && focused){
+      const raw = String(n.label);
+      const text = raw.length > 26 ? raw.slice(0, 25) + '…' : raw;
+      const size = n.type === 'asset' ? 10.5 : 11.5;
+      ctx.font = (n.type === 'asset' ? '' : '600 ') + size + 'px ui-sans-serif,system-ui,sans-serif';
+      const w = ctx.measureText(text).width;
+      labels.push({n: n, text: text, x: n.x, y: n.y - r - 3, w: w, h: size + 2,
+                   priority: n === state.selected ? 0 : n === state.hovered ? 1 : n.type === 'asset' ? 3 : 2});
+    }
+    ctx.globalAlpha = 1;
+  });
+
+  // label pass: priority first (selection, hover, hubs, assets), skip a box that would overlap
+  labels.sort((a, b) => a.priority - b.priority);
+  const placed = [];
+  labels.forEach(l => {
+    const box = {x: l.x - l.w / 2 - 5, y: l.y - l.h - 3, w: l.w + 10, h: l.h + 4};
+    const clash = placed.some(p => box.x < p.x + p.w && p.x < box.x + box.w &&
+                                   box.y < p.y + p.h && p.y < box.y + box.h);
+    if (clash && l.priority > 1) return;
+    placed.push(box);
+    ctx.globalAlpha = l.n.type === 'asset' ? 0.9 : 1;
+    ctx.fillStyle = l.n.type === 'asset' ? '#cbd5e1' : '#e2e8f0';
+    ctx.font = (l.n.type === 'asset' ? '' : '600 ') + (l.n.type === 'asset' ? 10.5 : 11.5) +
+               'px ui-sans-serif,system-ui,sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(11,17,32,0.92)';
+    ctx.strokeText(l.text, l.x, l.y);
+    ctx.fillText(l.text, l.x, l.y);
+    ctx.globalAlpha = 1;
+  });
+  updateHud(visible.length, links.filter(l => set.has(l.s.id) && set.has(l.t.id)).length);
+}
+
+function egoSet(n){
+  const out = new Set([n.id]);
+  links.forEach(l => { if (l.s === n) out.add(l.t.id); if (l.t === n) out.add(l.s.id); });
+  return out;
+}
+
+function updateHud(nv, ne){
+  document.getElementById('hud').textContent =
+    nv + ' nodos · ' + ne + ' relaciones visibles · zoom ' + state.view.k.toFixed(2) +
+    ' · arrastra para mover · rueda para zoom';
+  document.getElementById('empty').classList.toggle('show',
+    nv === 0 || (state.mode === 'full' && !nodes.some(n => n.type === 'asset' && isVisible(n))));
+}
+
+function loop(){
+  if (!state.paused && cool > 0.25) tick();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+/* ------------------------------------------------------------------- panel */
+function el(tag, attrs, kids){
+  const node = document.createElement(tag);
+  if (attrs) Object.keys(attrs).forEach(k => {
+    if (k === 'text') node.textContent = attrs[k];
+    else if (k === 'html') node.innerHTML = attrs[k];
+    else node.setAttribute(k, attrs[k]);
+  });
+  (kids || []).forEach(k => node.appendChild(k));
+  return node;
+}
+
+function fmt(n){
+  if (n == null) return 'no publicado';
+  return n.toLocaleString('es-ES');
+}
+
+function showPanel(n){
+  const body = document.getElementById('panel-body');
+  body.textContent = '';
+  const panel = document.getElementById('panel');
+  panel.classList.add('show');
+
+  if (n.type === 'asset'){
+    body.appendChild(el('div', {class:'kind', text:'asset · ' + n.type}));
+    body.appendChild(el('h2', {text:n.label}));
+    const dl = el('dl', {class:'kv'});
+    const add = (k, v) => { dl.appendChild(el('dt', {text:k})); dl.appendChild(el('dd', {text:v})); };
+    add('familia', n.family);
+    add('triángulos', fmt(n.tris) + (n.tris == null ? ' (material/HDRI/nodegroup)' : ''));
+    add('tamaño', n.size_m && n.size_m[0] ? n.size_m.map(v => v + ' m').join(' × ') : 'no publicado');
+    add('textura', n.texture_max ? n.texture_max + ' px' : 'no publicada');
+    add('licencia', n.license_name + (n.redistribution_ok ? ' · redistribuible' : ' · no redistribuible'));
+    body.appendChild(dl);
+
+    const fmtWrap = el('div');
+    n.formats.forEach(f => fmtWrap.appendChild(el('span', {class:'tag', text:f})));
+    body.appendChild(el('div', {class:'kind', text:'formatos disponibles'}));
+    body.appendChild(fmtWrap);
+
+    if (n.usecases.length){
+      body.appendChild(el('div', {class:'kind', text:'casos de uso'}));
+      const ul = el('ul');
+      n.usecases.slice().sort((a,b) => b.score - a.score).forEach(u => {
+        ul.appendChild(el('li', {text:u.name + ' · ' + u.score.toFixed(2)}));
+      });
+      body.appendChild(ul);
+    }
+    if (n.handoff){
+      body.appendChild(el('div', {class:'kind', text:'handoff al motor'}));
+      const d2 = el('dl', {class:'kv'});
+      d2.appendChild(el('dt', {text:'formatos'}));
+      d2.appendChild(el('dd', {text:Object.keys(n.handoff.formats).map(k => k + ': ' + n.handoff.formats[k]).join(' · ')}));
+      d2.appendChild(el('dt', {text:'colisión'}));
+      d2.appendChild(el('dd', {text:n.handoff.collision || '—'}));
+      d2.appendChild(el('dt', {text:'nanite'}));
+      d2.appendChild(el('dd', {text:n.handoff.nanite || '—'}));
+      body.appendChild(d2);
+    }
+    if (n.thumb){
+      const img = el('img', {src:n.thumb, alt:'vista del asset ' + n.label, loading:'lazy'});
+      img.addEventListener('error', () => { img.remove(); });
+      body.appendChild(img);
+    }
+    const a = el('a', {href:n.page, target:'_blank', rel:'noreferrer', text:'abrir en Blendkit ↗'});
+    body.appendChild(el('div', {style:'margin-top:8px'}, [a]));
+    body.appendChild(el('div', {class:'hint', style:'margin-top:6px', text:'id: ' + n.id}));
+    return;
+  }
+
+  body.appendChild(el('div', {class:'kind', text:n.type}));
+  body.appendChild(el('h2', {text:n.label}));
+  const dl = el('dl', {class:'kv'});
+  if (n.type === 'family'){
+    dl.appendChild(el('dt', {text:'assets'})); dl.appendChild(el('dd', {text:String(n.count)}));
+    dl.appendChild(el('dt', {text:'casos de uso'})); dl.appendChild(el('dd', {text:n.usecases.join(', ') || '—'}));
+    dl.appendChild(el('dt', {text:'formatos'})); dl.appendChild(el('dd', {
+      text:Object.keys(n.formats).map(k => k + ': ' + n.formats[k]).join(' · ')}));
+    dl.appendChild(el('dt', {text:'licencias'})); dl.appendChild(el('dd', {
+      text:Object.keys(n.licenses).map(k => k.replace('LicenseRef-Blendkit-','') + ': ' + n.licenses[k]).join(' · ')}));
+  } else if (n.type === 'usecase'){
+    dl.appendChild(el('dt', {text:'objetivo'})); dl.appendChild(el('dd', {text:n.goal}));
+    dl.appendChild(el('dt', {text:'presupuesto'})); dl.appendChild(el('dd', {
+      text:n.budget ? n.budget[0].toLocaleString('es-ES') + ' – ' + n.budget[1].toLocaleString('es-ES') + ' tris' : '—'}));
+    dl.appendChild(el('dt', {text:'formatos'})); dl.appendChild(el('dd', {text:n.formats.join(', ') || '—'}));
+    dl.appendChild(el('dt', {text:'assets'})); dl.appendChild(el('dd', {text:String(n.count)}));
+  } else if (n.type === 'license'){
+    dl.appendChild(el('dt', {text:'assets'})); dl.appendChild(el('dd', {text:String(n.count)}));
+    dl.appendChild(el('dt', {text:'comercial'})); dl.appendChild(el('dd', {text:n.commercial_ok ? 'permitido' : 'no'}));
+    dl.appendChild(el('dt', {text:'redistribuir'})); dl.appendChild(el('dd', {text:n.redistribution_ok ? 'permitido' : 'prohibido (Royalty Free)'}));
+    dl.appendChild(el('dt', {text:'atribución'})); dl.appendChild(el('dd', {text:n.attribution_required ? 'requerida' : 'no requerida'}));
+  } else if (n.type === 'engine'){
+    dl.appendChild(el('dt', {text:'formato'})); dl.appendChild(el('dd', {text:n.format}));
+    dl.appendChild(el('dt', {text:'assets'})); dl.appendChild(el('dd', {text:String(n.count)}));
+  } else if (n.type === 'format'){
+    dl.appendChild(el('dt', {text:'assets'})); dl.appendChild(el('dd', {text:String(n.count)}));
+    dl.appendChild(el('dt', {text:'nota'})); dl.appendChild(el('dd', {text:n.note || '—'}));
+  }
+  body.appendChild(dl);
+
+  const neighbours = links.filter(l => l.s === n || l.t === n)
+    .map(l => l.s === n ? l.t : l.s)
+    .filter((v, i, arr) => arr.indexOf(v) === i)
+    .slice(0, 24);
+  if (neighbours.length){
+    body.appendChild(el('div', {class:'kind', text:'conectado con (' + neighbours.length + ')'}));
+    const ul = el('ul');
+    neighbours.forEach(m => ul.appendChild(el('li', {text:(TYPE_LABEL[m.type] || m.type) + ': ' + m.label})));
+    body.appendChild(ul);
+  }
+}
+
+/* -------------------------------------------------------------------- events */
+const mouse = {x:0, y:0, down:false, moved:false, node:null, start:{x:0, y:0}};
+
+function toWorld(px, py){
+  return {x:(px - state.view.tx) / state.view.k, y:(py - state.view.ty) / state.view.k};
+}
+
+function pick(px, py){
+  const w = toWorld(px, py);
+  let best = null, bestD = Infinity;
+  nodes.forEach(n => {
+    if (!isVisible(n)) return;
+    const d = Math.hypot(n.x - w.x, n.y - w.y);
+    const r = Math.max(radius(n) + 6, 9);
+    if (d < r && d < bestD){ best = n; bestD = d; }
+  });
+  return best;
+}
+
+function localPos(e){
+  const r = canvas.getBoundingClientRect();
+  return {x:e.clientX - r.left, y:e.clientY - r.top};
+}
+
+canvas.addEventListener('mousedown', e => {
+  const p = localPos(e);
+  mouse.down = true; mouse.moved = false; mouse.start = p;
+  const n = pick(p.x, p.y);
+  mouse.node = n;
+  if (!n) canvas.classList.add('dragging');
+});
+
+canvas.addEventListener('mousemove', e => {
+  const p = localPos(e);
+  mouse.x = p.x; mouse.y = p.y;
+  if (mouse.down){
+    const dx = p.x - mouse.start.x, dy = p.y - mouse.start.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) mouse.moved = true;
+    if (mouse.node){
+      const w = toWorld(p.x, p.y);
+      mouse.node.x = w.x; mouse.node.y = w.y; mouse.node.vx = mouse.node.vy = 0;
+      cool = Math.max(cool, 0.6);
+    } else {
+      state.view.tx += dx; state.view.ty += dy;
+      mouse.start = p;
+    }
+  } else {
+    const n = pick(p.x, p.y);
+    if (n !== state.hovered){
+      state.hovered = n;
+      canvas.title = n ? String(n.label) : '';
+      showTip(n, p.x, p.y);
+    } else if (n){
+      positionTip(p.x, p.y);
+    }
+  }
+});
+
+function showTip(n, x, y){
+  const tip = document.getElementById('tip');
+  if (!n){ tip.style.display = 'none'; return; }
+  tip.textContent = '';
+  tip.appendChild(el('b', {text:String(n.label)}));
+  let meta = n.type;
+  if (n.type === 'asset'){
+    meta = n.family + ' · ' + (n.tris == null ? 'tris no medidos' : n.tris.toLocaleString('es-ES') + ' tris');
+    if (n.usecases && n.usecases.length) meta += ' · ' + n.usecases.map(u => u.name).slice(0, 2).join(', ');
+    meta += ' · ' + (n.redistribution_ok ? 'CC0' : 'Royalty Free');
+  } else if (n.type === 'family') meta = n.count + ' assets';
+  else if (n.type === 'usecase') meta = (n.count || 0) + ' assets · ' + (n.formats || []).join('/');
+  else if (n.type === 'license' || n.type === 'format' || n.type === 'engine') meta = (n.count || 0) + ' assets';
+  tip.appendChild(el('span', {text:meta}));
+  tip.style.display = 'block';
+  positionTip(x, y);
+}
+
+function positionTip(x, y){
+  const tip = document.getElementById('tip');
+  if (tip.style.display === 'none') return;
+  const pad = 14;
+  const r = canvas.getBoundingClientRect();
+  const left = Math.min(x + pad, r.width - tip.offsetWidth - 8);
+  const top = Math.min(y + pad, r.height - tip.offsetHeight - 8);
+  tip.style.left = Math.max(6, left) + 'px';
+  tip.style.top = Math.max(6, top) + 'px';
+}
+
+window.addEventListener('mouseup', e => {
+  if (mouse.down && !mouse.moved){
+    const n = mouse.node;
+    select(n);
+  }
+  mouse.down = false; mouse.node = null;
+  canvas.classList.remove('dragging');
+});
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const p = localPos(e);
+  const before = toWorld(p.x, p.y);
+  const factor = Math.exp(-e.deltaY * 0.0015);
+  state.view.k = Math.max(0.25, Math.min(6, state.view.k * factor));
+  const after = toWorld(p.x, p.y);
+  state.view.tx += (after.x - before.x) * state.view.k;
+  state.view.ty += (after.y - before.y) * state.view.k;
+}, {passive:false});
+
+canvas.addEventListener('mouseleave', () => {
+  state.hovered = null;
+  document.getElementById('tip').style.display = 'none';
+});
+
+function select(n){
+  state.selected = (state.selected === n) ? null : n;
+  if (state.selected) showPanel(state.selected);
+  else document.getElementById('panel').classList.remove('show');
+}
+
+document.getElementById('panel-close').addEventListener('click', () => {
+  state.selected = null;
+  document.getElementById('panel').classList.remove('show');
+});
+
+/* ----------------------------------------------------------------- controls */
+const chips = document.getElementById('chips');
+function renderChips(){
+  chips.textContent = '';
+  const add = (label, value) => chips.appendChild(
+    el('span', {class:'chip', html:label + ' <b>' + value + '</b>'}));
+  add('assets', DATA.stats.assets);
+  add('familias', DATA.stats.families);
+  add('casos de uso', DATA.stats.usecases);
+  add('licencias', DATA.stats.licenses);
+  add('con glTF para Godot', DATA.stats.gltf_godot);
+  add('polígonos medidos', DATA.stats.measured);
+}
+
+const legend = document.getElementById('legend');
+function renderLegend(){
+  legend.textContent = '';
+  Object.keys(TYPE_LABEL).forEach(type => {
+    const count = nodes.filter(n => n.type === type).length;
+    const row = el('div', {class:'row', role:'button', tabindex:'0', 'aria-pressed': String(!state.hidden.has(type))});
+    row.appendChild(el('span', {class:'dot', style:'background:' + COLORS[type]}));
+    row.appendChild(el('span', {text:TYPE_LABEL[type]}));
+    row.appendChild(el('span', {class:'n', text:String(count)}));
+    row.addEventListener('click', () => toggleType(type));
+    row.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') toggleType(type); });
+    legend.appendChild(row);
+  });
+  legend.appendChild(el('hr'));
+  const edgeRow = (colour, label) => {
+    const r = el('div', {class:'eline'});
+    r.appendChild(el('i', {style:'border-color:' + colour}));
+    r.appendChild(el('span', {text:label}));
+    legend.appendChild(r);
+  };
+  edgeRow('rgba(56,189,248,.75)', 'encaja en un caso de uso');
+  edgeRow('rgba(148,163,184,.75)', 'pertenece a / disponible en');
+  edgeRow('rgba(167,139,250,.75)', 'licencia');
+}
+
+function toggleType(type){
+  if (state.hidden.has(type)) state.hidden.delete(type); else state.hidden.add(type);
+  renderLegend();
+}
+
+function fillSelect(id, values, labeler){
+  const sel = document.getElementById(id);
+  values.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v.value; o.textContent = labeler(v);
+    sel.appendChild(o);
+  });
+  sel.addEventListener('change', () => {
+    if (id === 'f-family') state.family = sel.value;
+    if (id === 'f-usecase') state.usecase = sel.value;
+    if (id === 'f-license') state.license = sel.value;
+    cool = Math.max(cool, 0.9);
+  });
+}
+
+function setMode(mode){
+  state.mode = mode;
+  document.getElementById('m-overview').setAttribute('aria-pressed', String(mode === 'overview'));
+  document.getElementById('m-full').setAttribute('aria-pressed', String(mode === 'full'));
+  cool = Math.max(cool, 1);
+  fit();
+}
+
+document.getElementById('m-overview').addEventListener('click', () => setMode('overview'));
+document.getElementById('m-full').addEventListener('click', () => setMode('full'));
+
+const tris = document.getElementById('f-tris');
+const trisLabel = document.getElementById('tris-label');
+function trisFromSlider(v){
+  if (v >= 100) return Infinity;
+  const min = Math.log10(1000), max = Math.log10(3300000);
+  return Math.round(Math.pow(10, min + (max - min) * (v / 100)));
+}
+tris.addEventListener('input', () => {
+  state.maxTris = trisFromSlider(Number(tris.value));
+  trisLabel.textContent = state.maxTris === Infinity ? 'sin límite' : '≤ ' + state.maxTris.toLocaleString('es-ES');
+  cool = Math.max(cool, 0.7);
+});
+
+document.getElementById('f-q').addEventListener('input', e => {
+  state.query = e.target.value.trim();
+  cool = Math.max(cool, 0.7);
+});
+
+document.getElementById('b-pause').addEventListener('click', e => {
+  state.paused = !state.paused;
+  e.currentTarget.setAttribute('aria-pressed', String(state.paused));
+  e.currentTarget.textContent = state.paused ? 'Reanudar' : 'Pausar';
+});
+
+document.getElementById('b-fit').addEventListener('click', fit);
+
+document.getElementById('b-reset').addEventListener('click', () => {
+  state.family = state.usecase = state.license = '';
+  state.query = ''; state.maxTris = Infinity; state.hidden.clear();
+  document.getElementById('f-family').value = '';
+  document.getElementById('f-usecase').value = '';
+  document.getElementById('f-license').value = '';
+  document.getElementById('f-q').value = '';
+  tris.value = 100; trisLabel.textContent = 'sin límite';
+  state.selected = null;
+  document.getElementById('panel').classList.remove('show');
+  renderLegend(); initialLayout(); cool = 1.4; fit();
+});
+
+document.getElementById('b-png').addEventListener('click', () => {
+  canvas.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'assetgraph.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }, 'image/png');
+});
+
+function fit(){
+  const visible = nodes.filter(isVisible);
+  if (!visible.length) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  visible.forEach(n => {
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x); maxY = Math.max(maxY, n.y);
+  });
+  const pad = 70;
+  const k = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY));
+  state.view.k = Math.max(0.55, Math.min(2.4, k));
+  state.view.tx = W / 2 - ((minX + maxX) / 2) * state.view.k;
+  state.view.ty = H / 2 - ((minY + maxY) / 2) * state.view.k;
+}
+
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.key === 'f') fit();
+  if (e.key === '+' || e.key === '=') state.view.k = Math.min(6, state.view.k * 1.2);
+  if (e.key === '-') state.view.k = Math.max(0.25, state.view.k / 1.2);
+  if (e.key === '0') document.getElementById('b-reset').click();
+  if (e.key === 'Escape'){ state.selected = null; document.getElementById('panel').classList.remove('show'); }
+});
+
+window.addEventListener('resize', () => { resize(); draw(); });
+
+/* -------------------------------------------------------------------- boot */
+function boot(){
+  resize();
+  renderChips();
+  renderLegend();
+  fillSelect('f-family', DATA.families.map(f => ({value:f.slug, label:f.label + ' (' + f.count + ')'})),
+             v => v.label);
+  fillSelect('f-usecase', DATA.usecases.map(u => ({value:u.name, label:u.label})), v => v.label);
+  fillSelect('f-license', DATA.licenses.map(l => ({value:l.slug, label:l.label + ' (' + l.count + ')'})), v => v.label);
+  initialLayout();
+  if (location.hash === '#full') setMode('full'); else fit();
+  requestAnimationFrame(loop);
+  window.__ASSETGRAPH_READY__ = true;
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+</script>
+</body>
+</html>
