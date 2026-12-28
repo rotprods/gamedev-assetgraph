@@ -69,6 +69,27 @@ the engine plugin does the import.
 - **The CSV is the source of truth.** `data/catalog.sqlite` is generated; a row
   that is not in `data/blendkit-free-catalog.csv` cannot appear in the graph.
 
+## Unity toolset (phase 2)
+
+`unity/Packages/com.ivanmurzak.unity.mcp.assetgraph/` is a Unity-MCP extension that takes
+the same catalogue inside the editor: `assetgraph-candidates`, `assetgraph-plan-import`,
+`assetgraph-import` and `assetgraph-verify-budget`. The catalogue and the
+`ModelImporter` settings are generated from `data/catalog.sqlite` into C#, so the tools
+answer offline with no database and no dependency; `assetgraph-import` copies a file the
+user already downloaded, applies the settings and measures the result.
+
+The Python module `assetgraph/engine/unity.py` is the tested specification of that flow.
+The C# has not been compiled here (no Unity, no .NET SDK), so what runs is the contract:
+
+```bash
+make unity-data     # sqlite -> Runtime/Generated/*.g.cs
+make unity-check    # generated data fresh, settings equal, tool ids and verdicts match
+```
+
+That check fails on a stale snapshot, a changed setting, a renamed tool id, or a tool id
+that collides with the stdio server's. It does not replace Unity's Test Runner: the
+EditMode suite in `Tests/Editor/` is the acceptance gate.
+
 ## Tests
 
 ```bash

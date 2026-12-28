@@ -41,5 +41,9 @@ docs/asset-graph.md. Nothing in this repository re-licenses those assets.
 
 AssetGraph code
 ---------------
+`assetgraph/unity/` (the Unity-MCP extension) is MIT-licensed to match the convention of
+the Unity-MCP extensions, and carries its own LICENSE.
+
+The rest:
 The Python server, its tests and its tooling in assetgraph/ are original work
 released under the same Apache License 2.0 as the rest of this copy.
