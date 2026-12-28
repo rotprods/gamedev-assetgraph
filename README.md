@@ -6,6 +6,8 @@
 
 </div>
 
+**[▶ Open the interactive asset graph](https://rotprods.github.io/gamedev-assetgraph/)** — 114 verified free assets with their families, use cases, formats and licences in one explorable graph. Static page, no server, no network: everything is inlined.
+
 > **This copy adds a companion server, [`assetgraph/`](assetgraph/README.md), beside the host.**
 > The host, the engine plugins and the code under `src/` are upstream work by Ivan Murzak, kept unmodified;
 > what this copy adds is the documentation under `docs/asset-graph*` and an independent Python MCP server
