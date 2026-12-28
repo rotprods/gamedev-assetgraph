@@ -38,7 +38,7 @@ The graph is small and the queries are shallow, so the smallest stack that answe
 | `TARGETS` | use_case → engine | — |
 | `PRECEDES` | pipeline_step → pipeline_step | — |
 
-`VIOLATES` is the only edge the model forbids writing by hand: it is produced by rules over the asset and the project, so a budget claim always has a measurement beside it.
+`VIOLATES` is reserved for a verdict written back after a real import (measured triangles, measured VRAM). Today no code writes it: the gate computes pass / warn / unmeasured / block on the fly and returns it, so a stale `VIOLATES` row can never become the source of a shipping decision.
 
 ## Provenance and idempotent ingestion
 
@@ -52,11 +52,33 @@ The catalogue in this repository is the first pass over a curated id list: `fami
 
 ## Licences are evidence, not a field
 
-`license_id` is an SPDX identifier where one exists (`CC0-1.0`) and a `LicenseRef-` id where none does (`LicenseRef-Blendkit-RoyaltyFree`). Beside it the graph keeps `commercial_ok`, `redistribution_ok`, `attribution_required`, the sha256 of the licence text it read and `checked_at`. Invariants enforced in CI:
+`license_id` is an SPDX identifier where one exists (`CC0-1.0`) and a `LicenseRef-` id where none does (`LicenseRef-Blendkit-RoyaltyFree`). Beside it the graph keeps `commercial_ok`, `redistribution_ok`, `attribution_required`, the sha256 of the licence text it read and `checked_at`.
 
-- every asset has exactly one licence edge (nobody ships an unlicenced asset by omission);
-- `license_status='verified'` for anything a query may return, so `license_ok` filters rather than assumes;
-- an empty use case fails the refresh, because it means the family rules stopped matching.
+Four integrity views and one pragma are checked on every build (`tools/build_catalog.py`), by the server's `assetgraph-status`, and by the test suite:
+
+| Check | What it catches |
+| --- | --- |
+| `v_invariant_missing_license` | no `HAS_LICENSE` edge, more than one, or an edge that disagrees with the `license_id` column |
+| `v_invariant_unknown_license` | `license_status <> 'verified'`: the gate answers `unmeasured` for these |
+| `v_invariant_empty_usecase` | a use case with no members, which means the family rules stopped matching |
+| `v_invariant_asset_without_node` | an asset row with no graph node, which would make `neighbors` fail on an asset `search` returns |
+| `PRAGMA foreign_key_check` | the edge table pointing at nodes that do not exist |
+
+These views are not decorative: the test suite deletes a licence edge and a node row from a copy of the catalogue and asserts the view goes non-zero.
+
+## The gate
+
+`assetgraph-check-constraints` is the only tool that can refuse something, so its semantics are part of the model:
+
+| Verdict | Meaning |
+| --- | --- |
+| `pass` | every evaluated constraint passed |
+| `warn` | usable, with the listed caveats (over budget, .blend-only for Godot, attribution required) |
+| `unmeasured` | at least one constraint cannot be evaluated: no published face count, unknown texture size, unverified licence |
+| `block` | do not ship or import as requested: not free, non-commercial licence, resale of a Royalty-Free asset, no source file the engine can read |
+| `incomplete` | no engine, tri budget or texture limit was supplied, so there was nothing to gate |
+
+Precedence is `block > unmeasured > warn > pass`, and a blocker never hides behind an absent check. Availability and licence are always evaluated.
 
 ## Retrieval without embeddings
 
@@ -77,4 +99,4 @@ The single `edge` table maps one-to-one onto Cypher, so moving to an embedded gr
 
 - **Invented measurements.** A NULL tri count is honest; a budget check on a fabricated number is not. Keep "unmeasured" as a distinct answer in every tool. A zero is the same lie with a number attached: the source reports `faceCount: 0` for Geometry-Nodes models, and a zero passes every budget, so the ingester converts it to NULL.
 - **A second source of truth for licences.** The CSV is the reviewable artifact; the graph is generated from it. Editing flags in both is how a release ships the wrong licence.
-- **Unsorted `SIMILAR_TO`.** Storing the pair in both directions quietly breaks dedupe; store `src < dst` and refuse the reverse row.
+- **Unsorted `SIMILAR_TO`.** If a writer ever fills it, store the pair once with `src < dst`; the server currently computes similarity on the fly from family, shared use cases and triangle ratio instead of reading this edge.

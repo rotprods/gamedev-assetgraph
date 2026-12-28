@@ -2,100 +2,109 @@
 
 [← README](../README.md) · [Configuration](configuration.md) · [Hosting and authentication](hosting.md) · [Data model](asset-graph-data-model.md)
 
-A companion MCP server that answers one question an engine plugin cannot: **which free 3D asset do I put in this scene, and how may I use it?** It serves a local property graph of third-party assets, their licences, game-dev use cases and import budgets, so an agent inside Unity, Godot or Unreal can search a catalogue instead of guessing file names from memory.
+A companion MCP server that answers one question an engine plugin cannot: **which free 3D asset do I put in this scene, and how may I use it?** It serves a local property graph of third-party assets, their licences, game-dev use cases and import budgets.
 
-This page is the reference for the catalogue that ships in this repository ([`docs/asset-graph/`](asset-graph/)): 114 verified free Blender assets with their metadata, plus the schema and the use-case taxonomy they are filed under.
+This page documents the catalogue that ships in `docs/asset-graph/` and the server that reads it (implementation: `rotprods/gamedev-assetgraph`, directory `assetgraph/`).
 
-## Why this is a companion server and not a tool set here
+## Why this is a companion server, not a tool set here
 
-Every tool, prompt and resource this server exposes comes from the engine plugin over SignalR ([README](../README.md); [AGENTS.md](../AGENTS.md) — "New host code goes here, not engine or server logic"). A third-party catalogue is not editor state: it is data that is identical in all three engines and useful when no editor is open. So it runs as a **second local MCP server** next to `gamedev-mcp-server`, with its own stdio process and its own SQLite file:
+This repository is a thin host: the tools, prompts and resources *an editor session* exposes come from the engine plugin over SignalR, and `AGENTS.md` says new host code goes in `src/`, not engine or server logic. A third-party asset catalogue is not editor state: it is the same in all three engines and useful when no editor is open. So it lives in a **second local MCP server** with its own stdio process and its own SQLite file, and it defines its own surface locally rather than proxying a plugin:
 
 ```
 agent ──MCP──┬── gamedev-mcp-server ──SignalR── Unity / Godot / Unreal plugin   (editor state)
-             └── assetgraph-mcp      ──SQL───── catalog.sqlite                  (assets, licences, budgets)
+             └── assetgraph-mcp       ──SQL───── catalog.sqlite                 (assets, licences, budgets)
 ```
 
 Two consequences worth stating plainly:
 
-- `configure --agent <id>` writes **one** URL-only entry pinned to the project ([Configuration](configuration.md#configure-an-ai-agent)). The graph is a second entry in the same client config, written by hand or by your own setup script.
-- The engine plugins keep owning anything that touches the editor. The graph never imports a mesh itself: it tells the agent which asset id to fetch and with which export settings, and the plugin performs the import.
+- `configure --agent <id>` writes **one** URL-only entry pinned to the project ([Configuration](configuration.md#configure-an-ai-agent)). The graph is a second entry in the same client config, written by hand or by a setup script.
+- The engine plugins keep owning anything that touches the editor. The graph never imports a mesh: it says which asset to fetch and with which export settings, and the plugin performs the import.
 
 ## Catalogue in this repository
 
 | File | What it is |
 | --- | --- |
-| [`blendkit-free-catalog.csv`](asset-graph/blendkit-free-catalog.csv) | 114 assets resolved from Blendkit (formerly BlenderKit) asset_base_ids: name, type, family, use cases, licence, face count, dimensions, available formats, thumbnail, canonical page, per-record snapshot hash |
-| [`schema.sql`](asset-graph/schema.sql) | The graph schema: node/edge core, typed tables, provenance tables, FTS5 table, seeds (licences, engines, use cases, constraints, pipeline), integrity views |
-| [`usecase-taxonomy.json`](asset-graph/usecase-taxonomy.json) | Family → use cases, and the tri budget and formats of each use case |
+| [`blendkit-free-catalog.csv`](asset-graph/blendkit-free-catalog.csv) | 114 assets resolved from Blendkit (formerly BlenderKit) `asset_base_id`s: name, type, family, use cases, licence, face count, dimensions, available formats, page URL, per-row snapshot hash |
+| [`schema.sql`](asset-graph/schema.sql) | Executable schema: node/edge core, typed tables, provenance, FTS5, seeds, integrity views, ranked-query template |
+| [`usecase-taxonomy.json`](asset-graph/usecase-taxonomy.json) | 18 families → use cases, and the tri budget and formats of each use case |
 
-The catalogue was resolved on 2026-12-28 through the public Blendkit search API: 114 of 114 ids returned a record, every one `access=free`, 108 `royalty_free` and 6 `cc_zero`, types matching the ids as filed (`model` 89, `scene` 9, `material` 9, `hdr` 6, `nodegroup` 1). 82 of the 114 also ship `gltf_godot`, which is the only format Godot can import without Blender installed.
+The catalogue was resolved on 2026-12-28 through the public Blendkit search API. Of the 114 ids in the reviewed list: all 114 returned a record; all 114 are `access=free`; 108 are Blendkit Royalty Free and 6 CC0; types are as filed (89 model, 9 scene, 9 material, 6 hdr, 1 nodegroup); 87 ship glTF and 82 ship `gltf_godot`.
+
+**Measured triangles: 89 of 114.** 25 rows publish no usable face count: 9 materials, 6 HDRIs, 1 node group, 3 models with no value, and 6 models that report `faceCount: 0` (Geometry-Nodes-driven: Train Tracks, Magic Circle, the ammo chain, a road profile, caustics, a garland). A zero is not a measurement — it would pass every triangle budget — so the ingester stores NULL and the gate answers `unmeasured`.
 
 ## MCP surface
 
-Tool ids follow the plugin convention: kebab-case, family prefix, `Title` plus read-only hints. Resources are stable URIs, tools are parameterised queries, prompts are reusable workflows — the same split the specification draws (`modelcontextprotocol.io`, 2025-06-18).
+Tool ids are kebab-case with an `assetgraph-` family prefix, a human Title and read-only annotations, matching the plugin convention (`rql-query`, `screenshot-*`, `assetstore-*`). Resources are stable URIs; tools are parameterised queries; prompts are reusable workflows — the split the specification draws by who controls each primitive.
 
-**Resources** — address by id after a search, cheap to cache, never 114 URIs in `resources/list` (parameterised templates only):
+**Resources** — two listed concretely, four as templates (a client expands them; `resources/list` never returns 114 URIs):
 
 | URI | Payload |
 | --- | --- |
-| `asset://{asset_id}` | name, family, tri count, dimensions, formats, thumbnail, page URL |
-| `asset://{asset_id}/license` | licence id, commercial/redistribution flags, evidence hash, checked date |
-| `asset://{asset_id}/provenance` | source id, snapshot hash, fetch time, parser version |
+| `asset://{slug}` | name, family, tris, dimensions, formats, licence, access, engine handoff, use-case scores |
+| `asset://{slug}/license` | licence id and flags, shipping rules, evidence hash and check date |
+| `asset://{slug}/provenance` | source id, page, snapshot hash, fetch time, parser version, version log |
 | `usecase://{slug}` | goal, tri budget, formats, ranked members |
-| `graph://schema` | node and edge types with their properties |
-| `catalog://stats` | counts per type, per family, per licence; last refresh |
+| `graph://schema` | node and edge types with live counts, family list, verdict ranks, invariants |
+| `catalog://stats` | assets per family / licence / type, format coverage, triangle spread, health |
 
-**Tools** — parameterised, model-controlled, JSON Schema input, compact JSON out (ids not blobs, hard cap ~8 KB):
+A read answers with the canonical URI, so `asset://BMW-E30-Car-abc/` and `asset://bmw-e30-car-abc` collapse to the same cache key.
 
-| Tool | Arguments | Returns |
+**Tools** — six, all read-only, `inputSchema` enforced (`type`, `enum`, `minimum`, `maximum`, `additionalProperties: false`):
+
+| Tool | Arguments (defaults) | Returns |
 | --- | --- | --- |
-| `assetgraph-search` | `query`, `family?`, `type?`, `max_tris?`, `license_ok?`, `limit?` | ranked `{id, name, family, tris, license, score, why}` |
-| `assetgraph-fits-usecase` | `usecase`, `engine?`, `max_tris?`, `limit?` | candidates with `score`, `rank`, `reason` |
-| `assetgraph-neighbors` | `node_id`, `rel?`, `depth?` (≤2) | edges with direction and properties |
-| `assetgraph-similar` | `asset_id`, `k?` | swap candidates with the basis of similarity |
-| `assetgraph-check-constraints` | `asset_id`, `project_id?` | pass/warn/block per constraint with measured vs limit |
-| `assetgraph-status` | — | counts, last refresh, per-source errors |
+| `assetgraph-search` | `query`, `family`, `type` (model/scene/material/hdr/nodegroup), `max_tris`, `license_ok`, `engine`, `limit` (10, max 50) | ranked `{id, name, family, type, tris, license, redistributable, score, why}` |
+| `assetgraph-fits-usecase` | `usecase` (required), `engine`, `max_tris`, `limit` (10) | `{use_case, items[] with score and basis, excluded[] with reason, truncated}` |
+| `assetgraph-neighbors` | `node_id` (required), `rel`, `depth` (1, max 2) | `{node, nodes[], edges[], truncated}` capped at 200 nodes / 500 edges |
+| `assetgraph-similar` | `asset_id` (required), `k` (5, max 20) | `{asset, items[] with score and basis}` |
+| `assetgraph-check-constraints` | `asset_id` (required), `engine`, `tri_budget`, `shipping` (game), `texture_limit` | `{verdict, constraints[] (pass / warn / unmeasured / block), evaluated}` |
+| `assetgraph-status` | — | counts, invariants with failing rows, foreign-key check, handoff coverage, last verification |
 
-**Prompts** — user-controlled, argument-templated, and they force the order of operations so an agent does not freelance:
+`license_ok: true` means "the licence allows redistributing the asset itself" (CC0 in this catalogue), not "licence reviewed".
 
-- `assetgraph-prototype-racing-level(engine, tri_budget)` — `fits-use-case` → `check-constraints` → import order → budget re-measure.
-- `assetgraph-fps-kitbash` — weapons and props: grip pivots, colliders, viewmodel budget.
-- `assetgraph-license-audit` — every shipped asset against its redistribution flag, and the trademark caveat for branded vehicles.
+**The gate.** `assetgraph-check-constraints` ranks `block > unmeasured > warn > pass`, and a call that supplies no engine, no tri budget and no texture limit returns `incomplete` — it never returns `pass` having checked nothing. Availability and licence are always evaluated; the poly budget, the engine format and the texture budget are evaluated when you supply them. `unmeasured` is a first-class answer: the source publishes no number, so measure after import instead of assuming.
+
+**Prompts** — three, with real arguments and a pinned order of work (search → full record → gate → import settings → re-measure):
+
+- `assetgraph-prototype-racing-level(engine required, tri_budget optional)` — hero car, road segments, barriers, one backdrop scene.
+- `assetgraph-fps-kitbash(engine required, viewmodel_budget optional, 25 000 default)` — viewmodel and world weapon budgets.
+- `assetgraph-license-audit(shipping optional, asset_ids optional)` — every asset in scope against its licence resource and the gate.
 
 ## Licences: what the graph refuses to guess
 
 Blendkit publishes two licences, and "free" is not the same as "free to ship":
 
-- **Royalty Free** — commercial use in a game is allowed, reselling the asset itself (or an asset pack, or a level on a marketplace) is not, and the shipped build must not expose the asset in a directly extractable form. Attribution is not required.
-- **CC0** — public domain: redistribution and resale are allowed.
+- **Royalty Free** — commercial use in a game is allowed; resale of the asset in the same form is not ("doesn't allow to re-sale of the asset in the same form", [licences](https://www.blendkit.com/docs/licenses/)). The [licensing FAQ](https://www.blendkit.com/docs/licenses/licensing-faq/) answers "Can I sell games made with Blendkit models?" with a condition — the assets "shouldn't be directly extractable in the distribution" — so do not ship the raw `.blend`/`.fbx` sources or an unsealed asset folder. Attribution is not required.
+- **CC0** — public domain: redistribution and resale are allowed ([deed](https://creativecommons.org/publicdomain/zero/1.0/)).
 
-So the graph stores `license_id` as an SPDX identifier (`CC0-1.0`, or `LicenseRef-Blendkit-RoyaltyFree` for the non-SPDX licence), the flag pair `commercial_ok` / `redistribution_ok`, the sha256 of the snapshot the flag was read from, and a `checked_at` date. Every asset carries exactly one `HAS_LICENSE` edge; `assetgraph-check-constraints` blocks a redistribution-unsafe asset from being published as a standalone asset pack, and `license_status` other than `verified` is filtered out by `license_ok` queries instead of being assumed safe.
+So the graph stores `license_id` as an SPDX id (`CC0-1.0`, or `LicenseRef-Blendkit-RoyaltyFree` because SPDX has no id for it), the flags `commercial_ok` / `redistribution_ok` / `attribution_required`, the sha256 of the evidence snapshot and `checked_at`. Every asset carries exactly one `HAS_LICENSE` edge, and an integrity view fails the build if that edge is missing, duplicated or disagrees with the `license_id` column. `license_status` other than `verified` makes the gate answer `unmeasured`, so an unreviewed licence cannot ship as a pass.
 
-Neither licence grants trademark rights. The branded vehicles in this catalogue (Lamborghini, Ferrari, McLaren, BMW, Audi, Mercedes-AMG, Bugatti, Rolls-Royce, Lexus, Kawasaki) are fine as geometry; shipping their badges, liveries and model names in a marketed game is a separate decision. The agent is instructed to strip or swap liveries for public builds and to treat branded cars as prototype and marketing-preview assets.
+Neither licence grants trademark rights — the CC0 deed states that "patent or trademark rights" are untouched. The branded vehicles in this catalogue (Lamborghini, Ferrari, McLaren, BMW, Audi, Mercedes-AMG, Bugatti, Rolls-Royce, Lexus, Kawasaki, Batmobile) are geometry only; shipping badges, liveries and model names in a marketed game is a separate decision the gate cannot make for you.
 
 ## Engine handoff
 
-The graph answers with settings, not only ids. Formats and budgets come from [`usecase-taxonomy.json`](asset-graph/usecase-taxonomy.json):
+The gate and the prompts answer with settings, not only ids. The per-family data lives in `assetgraph/handoff.py`; the per-use-case budgets and formats live in [`usecase-taxonomy.json`](asset-graph/usecase-taxonomy.json).
 
-| Family example | Use case | Formats | Budget |
+| Family example | Use case | Formats per engine (Unity / Godot / Unreal) | Budget |
 | --- | --- | --- | --- |
-| vehicle-hero (31 assets) | `racing-level-kitbash`, `greybox-level` | FBX (Unity, UE5), glTF (Godot) | LOD0 150–300k tris, 4 LODs, wheels and doors separate |
-| weapon-firearm (9) | `fps-prop-pass` | FBX | 8–25k viewmodel, 3–8k world pickup, box collider |
-| environment-modular (7) / environment-scene (5) | `environment-dressing` | FBX, glTF, `.blend` | 500–5k tris per module, grid snap, `-colonly` collision mesh |
-| hdri-sky (6) | `lighting-pass-hdri` | `.hdr` / `.exr` only | never FBX; 32-bit for lighting, 8-bit as backdrop |
-| material-pbr (8) | `material-lookdev` | `.blend`, `.glb` | procedural node trees must be re-authored as engine shaders |
-| vfx-fx (6) | `vfx-pass` | baked quads / vertex animation | rebuild in Niagara / VFX Graph / GPUParticles3D |
+| vehicle-hero (31) | racing-level-kitbash, greybox-level | fbx / gltf / fbx | LOD0 150–300k tris, 4 LODs, wheels and doors separate |
+| weapon-firearm (9) | fps-prop-pass | fbx / gltf / fbx | 8–25k viewmodel, 3–8k world pickup, box collider |
+| environment-modular (7) | environment-dressing | fbx / gltf / fbx | 500–5k tris per module, grid snap, `-colonly` collision mesh |
+| hdri-sky (6) | lighting-pass-hdri | hdr/exr / hdr/exr / hdr/exr | never through FBX or glTF; 32-bit for lighting, 8-bit as backdrop |
+| material-pbr (8) | material-lookdev | blend/glb / glb/blend / blend | procedural node trees re-authored as engine shaders |
+| vfx-fx (6) | vfx-pass | baked quads / GPUParticles3D / Niagara | never export an unapplied Geometry-Nodes tree |
 
-Export rules the handoff repeats because they cost a day each time they are missed: metric scene scale 1.0, apply modifiers, apply object transforms, triangulate on export, model forward on `-Y` in Blender, `-Z Forward / Y Up` FBX for UE5 and Unity (Unity also wants Bake Axis Conversion), glTF with Y Up for Godot, deform bones only for Rigify rigs, and no Nanite on translucent materials (glass, fire, rain, caustics).
+Export rules the handoff repeats because each one costs a day when missed: metric scene scale 1.0, apply modifiers and transforms, triangulate on export, model forward on `-Y` in Blender, `-Z Forward / Y Up` FBX for UE5 and Unity (Unity also wants Bake Axis Conversion), glTF with Y Up for Godot, deform bones only for Rigify rigs, and no Nanite on translucent materials (glass, fire, rain, caustics).
 
 ## Refreshing the catalogue
 
-1. Resolve each `asset_base_id` with `GET https://www.blendkit.com/api/v1/search/?query=asset_base_id:<id>&page_size=1&dict_parameters=1` (anonymous, browser User-Agent). The detail endpoint is keyed by version `id`, not by base id, so search is the endpoint that resolves a base id.
-2. Keep the raw record, hash it, and write the row only when the hash changed — the refresh is idempotent and the diff lands in `asset_version`.
+1. Resolve each `asset_base_id` with `GET https://www.blendkit.com/api/v1/search/?query=asset_base_id:<id>&page_size=1&dict_parameters=1` (anonymous, browser User-Agent). The detail endpoint is keyed by version `id`, not by base id, so search is what resolves a base id.
+2. Keep the raw record, hash it, and rewrite a row only when the hash changed — the refresh is idempotent and the diff lands in `asset_version`.
 3. Drop `access=full` records: they are Full-plan assets, not free ones.
-4. Run the three integrity views (`v_invariant_missing_license`, `v_invariant_unknown_license`, `v_invariant_empty_usecase`) and fail the refresh on a non-empty result.
+4. Fail the refresh instead of writing when any id errored: a partial refresh would silently delete rows from the source-of-truth CSV. Rows that cannot be resolved are kept and reported.
+5. Run the four integrity views plus `PRAGMA foreign_key_check` and fail on a non-zero result. `tools/build_catalog.py` and the server's test suite do this on every run.
 
-Blendkit has no batch lookup: one request per id, roughly 0.3 s each, so the 114 ids refresh in about a minute. `faceCount` is published for models and scenes but not for materials, HDRIs or node groups — the graph keeps those rows with a NULL tri count rather than inventing a number, and `assetgraph-check-constraints` reports "unmeasured" instead of "passes". A published `faceCount` of **zero** counts as unpublished: the source returns 0 for Geometry-Nodes-driven models (Train Tracks, Magic Circle, the ammo chain), and a zero would sail through every triangle budget as a pass. The ingester stores it as NULL, which is why the catalogue has 89 measured assets out of 114.
+Blendkit has no batch lookup: one request per id at roughly 0.3 s each, so 114 ids take about 40–60 s plus the client's pacing. `faceCount` is not published for materials, HDRIs or node groups, nor for every model — the graph keeps those rows with a NULL tri count rather than inventing a number.
 
 ## Data model
 
