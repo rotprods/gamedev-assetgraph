@@ -56,3 +56,7 @@ gamedev-mcp-server configure --help
 | `--project <path>` | Project root (default: the current folder) |
 
 The written config contains a URL only — credentials are never written to project files; the agent signs in with native OAuth. The URL carries the project pin (`/p/<pin>`) and, for a local server, the port derived from the project path, so an agent started in this folder always reaches this project's engine.
+
+## Companion servers
+
+`configure` writes exactly one server entry, this host. Anything else the agent should reach — such as the [asset graph](asset-graph.md) companion server — is a second entry under `mcpServers` in the same client config, with its own command and its own arguments. Serving it from this process is not on the table: tools, prompts and resources come from the engine plugin (see [Compatibility](compatibility.md#behavior-that-depends-on-the-plugin-version)), and a third-party catalogue is not editor state.

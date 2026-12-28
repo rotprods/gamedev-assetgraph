@@ -30,6 +30,11 @@ dotnet run --project com.IvanMurzak.GameDev.MCP.Server.csproj -- --client-transp
 - `build/` — the cross-platform publish script (`build_all.py`) and the macOS entitlements.
 - `scripts/` — the release dependency guard + its offline unit tests (`scripts/tests/`, run by PR CI).
 - `docs/NUGET.md` — the NuGet readme; `docs/img/` — README images.
+- `docs/asset-graph.md` + `docs/asset-graph-data-model.md` — the companion asset-graph server (surface and data
+  model). `docs/asset-graph/` holds its data: `blendkit-free-catalog.csv` (the reviewable source of truth),
+  `schema.sql`, `usecase-taxonomy.json`. The tool table, the licence rules and the CSV are one artifact: change the
+  catalogue only through the refresh recipe in `docs/asset-graph.md` (it re-verifies every id and re-runs the
+  integrity views), never by editing rows by hand.
 - `.github/workflows/` — PR tests and the dispatch-only release with its `deploy_*` children.
 - Root: the csproj, `server.json` (package half of the one registry listing `io.github.IvanMurzak/Unity-MCP`; the listing is published from the Unity-MCP repo, never from here), `Dockerfile`, `appsettings.json`, `NLog.config`.
 

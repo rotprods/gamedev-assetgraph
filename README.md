@@ -16,7 +16,7 @@
 
 ## Features
 
-✅ **One server, three engines** — Unity, Godot and Unreal plugins share one binary<br>✅ **Two transports** — `stdio` for spawned servers, `streamableHttp` for URL clients<br>✅ **Auth modes** — `none` locally, a shared `token`, or `oauth` for signed-in use<br>✅ **Agent setup** — `configure --agent <id>` writes a pinned, URL-only client config<br>✅ **Survives restarts** — with `REDIS_URL`, HTTP sessions outlive a server restart<br>✅ **Runs anywhere** — executables for 7 platforms, Docker image, .NET global tool
+✅ **One server, three engines** — Unity, Godot and Unreal plugins share one binary<br>✅ **Two transports** — `stdio` for spawned servers, `streamableHttp` for URL clients<br>✅ **Auth modes** — `none` locally, a shared `token`, or `oauth` for signed-in use<br>✅ **Agent setup** — `configure --agent <id>` writes a pinned, URL-only client config<br>✅ **Survives restarts** — with `REDIS_URL`, HTTP sessions outlive a server restart<br>✅ **Optional asset graph** — a companion server serves 114 verified free assets with their licences and import budgets<br>✅ **Runs anywhere** — executables for 7 platforms, Docker image, .NET global tool
 
 ## Install
 
@@ -61,6 +61,25 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   aigamedeveloper/mcp-server
 ```
 
+**Optional: asset graph.** A second local server answers "which free asset fits this scene", with licences and import budgets, without touching the editor. It is a separate process and a separate entry in the same client config:
+
+```json
+{
+  "mcpServers": {
+    "GameDev-MCP": {
+      "command": "path/to/gamedev-mcp-server",
+      "args": ["--port=8080", "--client-transport=stdio"]
+    },
+    "AssetGraph": {
+      "command": "path/to/assetgraph-mcp",
+      "args": ["--catalog", "catalog.sqlite"]
+    }
+  }
+}
+```
+
+The catalogue that ships with these docs, its schema and its use-case taxonomy are in [Asset graph](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/asset-graph.md).
+
 ## Configuration
 
 Every option is an environment variable or a CLI argument (arguments win). The ones you will reach for:
@@ -81,6 +100,8 @@ More options, logging and the `configure` command: [docs/configuration.md](https
 - [Hosting and authentication](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/hosting.md) — `none` / `token` / `oauth`, bind and Origin rules, Docker, sessions and Redis
 - [Compatibility](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/compatibility.md) — server ↔ McpPlugin versions and plugin-dependent behavior
 - [Tool call errors and retries](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/tool-call-errors.md) — HTTP status of a failed tool call, whether the tool ran, when to retry
+- [Asset graph](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/asset-graph.md) — companion server for free assets: MCP surface, licences, engine handoff, catalogue in `docs/asset-graph/`
+- [Asset graph data model](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/asset-graph-data-model.md) — node/edge types, provenance, retrieval, migration
 
 Each [release](https://github.com/IvanMurzak/GameDev-MCP-Server/releases) entry lists its exact McpPlugin pin.
 
@@ -98,6 +119,7 @@ Self-contained executables for all 7 platforms: `python build/build_all.py` (Pyt
 
 - Engine plugins: [Unity-MCP](https://github.com/IvanMurzak/Unity-MCP) · [Godot-MCP](https://github.com/IvanMurzak/Godot-MCP) · [Unreal-MCP](https://github.com/IvanMurzak/Unreal-MCP)
 - Server core: [MCP-Plugin-dotnet](https://github.com/IvanMurzak/MCP-Plugin-dotnet)
+- Catalogue source: [Blendkit](https://www.blendkit.com/) — free Blender assets and their licences
 - Community: [Discord](https://discord.gg/cfbdMZX99G)
 
 ## License

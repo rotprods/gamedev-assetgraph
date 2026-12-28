@@ -93,6 +93,7 @@ Server releases `9.7.0` and newer build against McpPlugin 9.x (the protocol of 8
 
 - **Source & full documentation:** [github.com/IvanMurzak/GameDev-MCP-Server](https://github.com/IvanMurzak/GameDev-MCP-Server)
 - **Docs:** [Configuration](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/configuration.md) · [Hosting and authentication](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/hosting.md) · [Compatibility](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/compatibility.md)
+- **Asset graph:** [docs/asset-graph.md](https://github.com/IvanMurzak/GameDev-MCP-Server/blob/main/docs/asset-graph.md) — companion server for free assets, licences and import budgets
 - **Discord:** [discord.gg/cfbdMZX99G](https://discord.gg/cfbdMZX99G)
 
 ## License

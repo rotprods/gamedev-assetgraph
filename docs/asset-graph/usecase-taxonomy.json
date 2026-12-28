@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "source": "Blendkit (ex-BlenderKit) public search API, verified 2026-12-28",
+  "families": {
+    "character-rig": {
+      "count": 6,
+      "use_cases": [
+        "crowd-greybox",
+        "fps-prop-pass"
+      ]
+    },
+    "environment-modular": {
+      "count": 7,
+      "use_cases": [
+        "environment-dressing",
+        "greybox-level"
+      ]
+    },
+    "environment-scene": {
+      "count": 5,
+      "use_cases": [
+        "environment-dressing",
+        "lighting-pass-hdri",
+        "marketing-beauty-shots"
+      ]
+    },
+    "hdri-sky": {
+      "count": 6,
+      "use_cases": [
+        "lighting-pass-hdri",
+        "marketing-beauty-shots"
+      ]
+    },
+    "interior-prop": {
+      "count": 8,
+      "use_cases": [
+        "environment-dressing",
+        "marketing-beauty-shots"
+      ]
+    },
+    "interior-scene": {
+      "count": 4,
+      "use_cases": [
+        "environment-dressing",
+        "lighting-pass-hdri"
+      ]
+    },
+    "material-pbr": {
+      "count": 8,
+      "use_cases": [
+        "material-lookdev",
+        "greybox-level"
+      ]
+    },
+    "military-prop": {
+      "count": 4,
+      "use_cases": [
+        "fps-prop-pass",
+        "environment-dressing"
+      ]
+    },
+    "nature-foliage": {
+      "count": 4,
+      "use_cases": [
+        "environment-dressing",
+        "greybox-level"
+      ]
+    },
+    "prop-generic": {
+      "count": 1,
+      "use_cases": [
+        "environment-dressing"
+      ]
+    },
+    "road-track": {
+      "count": 4,
+      "use_cases": [
+        "racing-level-kitbash"
+      ]
+    },
+    "vehicle-hero": {
+      "count": 31,
+      "use_cases": [
+        "racing-level-kitbash",
+        "greybox-level",
+        "marketing-beauty-shots"
+      ]
+    },
+    "vehicle-industrial": {
+      "count": 4,
+      "use_cases": [
+        "environment-dressing",
+        "greybox-level",
+        "marketing-beauty-shots"
+      ]
+    },
+    "vehicle-part": {
+      "count": 1,
+      "use_cases": [
+        "racing-level-kitbash",
+        "vehicle-customisation"
+      ]
+    },
+    "vehicle-two-wheel": {
+      "count": 1,
+      "use_cases": [
+        "racing-level-kitbash",
+        "greybox-level"
+      ]
+    },
+    "vfx-fx": {
+      "count": 6,
+      "use_cases": [
+        "vfx-pass",
+        "lighting-pass-hdri"
+      ]
+    },
+    "weapon-firearm": {
+      "count": 9,
+      "use_cases": [
+        "fps-prop-pass"
+      ]
+    },
+    "weapon-melee": {
+      "count": 5,
+      "use_cases": [
+        "fps-prop-pass",
+        "melee-combat-pass"
+      ]
+    }
+  },
+  "use_cases": {
+    "greybox-level": {
+      "tri_budget_total": [
+        500000,
+        3000000
+      ],
+      "formats": [
+        "fbx",
+        "gltf"
+      ],
+      "goal": "blockout a playable level with real-scale placeholders"
+    },
+    "racing-level-kitbash": {
+      "tri_budget_total": [
+        1000000,
+        5000000
+      ],
+      "formats": [
+        "fbx",
+        "gltf"
+      ],
+      "goal": "hero car + road segments + barriers at driving speed"
+    },
+    "fps-prop-pass": {
+      "tri_budget_total": [
+        200000,
+        800000
+      ],
+      "formats": [
+        "fbx",
+        "gltf"
+      ],
+      "goal": "viewmodel and world weapons with grip pivots and box colliders"
+    },
+    "melee-combat-pass": {
+      "tri_budget_total": [
+        50000,
+        200000
+      ],
+      "formats": [
+        "fbx"
+      ],
+      "goal": "melee props with hand sockets"
+    },
+    "environment-dressing": {
+      "tri_budget_total": [
+        2000000,
+        8000000
+      ],
+      "formats": [
+        "fbx",
+        "gltf"
+      ],
+      "goal": "modular kits, interiors and nature scattered into a scene"
+    },
+    "lighting-pass-hdri": {
+      "tri_budget_total": [
+        0,
+        0
+      ],
+      "formats": [
+        "hdr",
+        "exr"
+      ],
+      "goal": "HDRI sky + sun direction + exposure baseline"
+    },
+    "material-lookdev": {
+      "tri_budget_total": [
+        0,
+        0
+      ],
+      "formats": [
+        "blend",
+        "glb"
+      ],
+      "goal": "PBR material library for look development"
+    },
+    "vfx-pass": {
+      "tri_budget_total": [
+        0,
+        50000
+      ],
+      "formats": [
+        "baked_quads",
+        "engine_rebuild"
+      ],
+      "goal": "rebuild Blender FX as engine particles, never export node trees"
+    },
+    "crowd-greybox": {
+      "tri_budget_total": [
+        20000,
+        200000
+      ],
+      "formats": [
+        "fbx",
+        "gltf"
+      ],
+      "goal": "rigged placeholders with capsule colliders"
+    },
+    "vehicle-customisation": {
+      "tri_budget_total": [
+        50000,
+        150000
+      ],
+      "formats": [
+        "fbx"
+      ],
+      "goal": "swap wheels, seats and rims on a hero vehicle"
+    },
+    "marketing-beauty-shots": {
+      "tri_budget_total": [
+        5000000,
+        20000000
+      ],
+      "formats": [
+        "fbx",
+        "gltf",
+        "hdr"
+      ],
+      "goal": "high-fidelity stills and trailers, no realtime budget"
+    }
+  }
+}
