@@ -177,7 +177,7 @@ def _validate(name, args):
         rule = properties.get(key, {})
         expected = rule.get("type")
         if expected and not _TYPE_CHECKS[expected](value):
-            raise RpcError(INVALID_PARAMS, "%s must be a %s" % (key, expected))
+            raise RpcError(INVALID_PARAMS, "%s must be %s" % (key, "an " + expected if expected[0] in "aeiou" else "a " + expected))
         if "enum" in rule and value not in rule["enum"]:
             raise RpcError(INVALID_PARAMS, "%s must be one of %s" % (key, ", ".join(map(str, rule["enum"]))))
         if isinstance(value, (int, float)) and not isinstance(value, bool):
