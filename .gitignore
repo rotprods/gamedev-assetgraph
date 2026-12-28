@@ -57,3 +57,10 @@ logs/
 
 # Python bytecode (scripts/)
 __pycache__/
+
+# AssetGraph
+__pycache__/
+*.py[cod]
+assetgraph/data/catalog.sqlite-wal
+assetgraph/data/catalog.sqlite-shm
+assetgraph/data/raw/

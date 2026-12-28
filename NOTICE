@@ -1,0 +1,45 @@
+NOTICE
+
+gamedev-assetgraph
+==================
+
+This repository is a derivative copy of IvanMurzak/GameDev-MCP-Server
+(https://github.com/IvanMurzak/GameDev-MCP-Server), Copyright © 2026 Ivan Murzak,
+licensed under the Apache License 2.0. The C# host under src/, build/, scripts/,
+tests/ and the original documentation pages are upstream code and text, kept
+unmodified except for the documentation additions listed below.
+
+Modifications in this copy
+--------------------------
+1. docs/asset-graph.md and docs/asset-graph-data-model.md (new).
+2. docs/asset-graph/ (new): blendkit-free-catalog.csv, schema.sql,
+   usecase-taxonomy.json — catalogue data, not upstream code.
+3. Insertions in README.md, AGENTS.md, docs/configuration.md,
+   docs/compatibility.md and docs/NUGET.md pointing at the above.
+4. A top banner in README.md identifying this copy.
+5. The assetgraph/ directory (new): an independent, zero-dependency MCP server
+   implemented in Python 3, plus tests, tooling and the visualisation.
+
+Removed from this copy
+----------------------
+- .github/ — the upstream workflows publish packages, Docker images and the MCP
+  registry listing under upstream identifiers (NuGet com.IvanMurzak.GameDev.MCP.Server,
+  Docker hub aigamedeveloper/mcp-server, listing io.github.IvanMurzak/Unity-MCP).
+  A derivative copy must not push those, so the automation is not carried over.
+- server.json — the upstream MCP registry manifest for the same reason.
+
+No publishing happens from this repository.
+
+Catalogue data
+--------------
+The 114 asset records in assetgraph/data/blendkit-free-catalog.csv were resolved
+from the public Blendkit (formerly BlenderKit) search API on 2026-12-28. Asset
+names, identifiers and metadata belong to their authors and to Blendkit; each row
+keeps the licence the source published (Blendkit Royalty Free or CC0) and a link
+to the asset page. Shipping rules for both licences are summarised in
+docs/asset-graph.md. Nothing in this repository re-licenses those assets.
+
+AssetGraph code
+---------------
+The Python server, its tests and its tooling in assetgraph/ are original work
+released under the same Apache License 2.0 as the rest of this copy.
