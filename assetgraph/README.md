@@ -69,6 +69,21 @@ the engine plugin does the import.
 - **The CSV is the source of truth.** `data/catalog.sqlite` is generated; a row
   that is not in `data/blendkit-free-catalog.csv` cannot appear in the graph.
 
+## Measurements come back
+
+`assetgraph-verify-budget` in the editor appends a JSON line per measurement to
+`Library/AssetGraph/measurements.jsonl`; the graph ingests it:
+
+```bash
+python3 tools/record_measurements.py --file measurements.jsonl --dry-run   # validate
+python3 tools/record_measurements.py --file measurements.jsonl             # write
+```
+
+Each record becomes a `measurement` node plus a `MEASURED_AS` edge (history kept), and
+`v_latest_measurement` resolves the newest. From then on the gate answers with the
+measured triangle count, quotes the catalogue value only when the two differ by more
+than 15%, and the graph page filters by import state.
+
 ## Unity toolset (phase 2)
 
 `unity/Packages/com.ivanmurzak.unity.mcp.assetgraph/` is a Unity-MCP extension that takes

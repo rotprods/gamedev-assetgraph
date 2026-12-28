@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 INSERT OR REPLACE INTO meta(key, value) VALUES
-  ('schema_version',        '1'),
+  ('schema_version',        '2'),
   ('graph_kind',            'asset-catalog'),
   ('source_of_truth',       'docs/asset-graph/blendkit-free-catalog.csv'),
   ('license_policy',        'SPDX + LicenseRef-*; redistribution_ok gates shipping'),
@@ -290,6 +290,27 @@ CREATE VIEW IF NOT EXISTS v_invariant_missing_license AS
   UNION ALL
   SELECT a.id, 'more than one HAS_LICENSE edge' FROM asset a
    WHERE (SELECT count(*) FROM edge e WHERE e.src_id = a.id AND e.rel = 'HAS_LICENSE') > 1;
+
+-- Measurements come back from the engine: one node per (asset, engine, timestamp) and a
+-- MEASURED_AS edge carrying the numbers. History is kept; the newest wins in the view.
+-- This is how a catalogue face count stops being a claim and becomes a measurement.
+CREATE VIEW IF NOT EXISTS v_latest_measurement AS
+  SELECT e.src_id AS asset_id,
+         json_extract(e.props_json,'$.engine')      AS engine,
+         json_extract(e.props_json,'$.tris')        AS tris,
+         json_extract(e.props_json,'$.materials')   AS materials,
+         json_extract(e.props_json,'$.meshes')      AS meshes,
+         json_extract(e.props_json,'$.measured_at') AS measured_at,
+         json_extract(e.props_json,'$.project')     AS project,
+         e.dst_id                                   AS measurement_id
+    FROM edge e
+   WHERE e.rel = 'MEASURED_AS'
+     AND json_extract(e.props_json,'$.measured_at') = (
+           SELECT max(json_extract(e2.props_json,'$.measured_at'))
+             FROM edge e2
+            WHERE e2.rel = 'MEASURED_AS' AND e2.src_id = e.src_id
+              AND json_extract(e2.props_json,'$.engine') =
+                  json_extract(e.props_json,'$.engine'));
 
 -- every asset must own its node row, or the graph and the table disagree
 CREATE VIEW IF NOT EXISTS v_invariant_asset_without_node AS

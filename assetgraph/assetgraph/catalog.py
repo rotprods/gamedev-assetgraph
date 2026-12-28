@@ -16,7 +16,7 @@ import urllib.parse
 from . import handoff
 from .protocol import RpcError, RESOURCE_NOT_FOUND, INVALID_PARAMS
 
-SUPPORTED_SCHEMA_VERSIONS = (1,)
+SUPPORTED_SCHEMA_VERSIONS = (2,)   # v2 adds the measurement view
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
 MAX_NEIGHBOURS = 200
@@ -85,13 +85,11 @@ class Catalog:
             raise FileNotFoundError("catalog not found: %s" % path)
         self.path = path
         encoded = urllib.parse.quote(os.path.abspath(path))
-        try:
-            self.conn = sqlite3.connect("file:%s?mode=ro&immutable=1" % encoded,
-                                        uri=True, check_same_thread=False)
-        except sqlite3.OperationalError:
-            # immutable=1 refuses a database with a live WAL; fall back to read-only.
-            self.conn = sqlite3.connect("file:%s?mode=ro" % encoded,
-                                        uri=True, check_same_thread=False)
+        # Read-only, but not `immutable`: the catalogue is append-only for measurements, and
+        # an immutable connection would keep serving the snapshot it opened with, hiding
+        # every measurement recorded while the server runs.
+        self.conn = sqlite3.connect("file:%s?mode=ro" % encoded, uri=True,
+                                    check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA query_only = ON")
         self._check_schema()
@@ -104,7 +102,8 @@ class Catalog:
             raise ValueError("%s is not readable as an AssetGraph catalogue: %s" % (self.path, exc))
         required = {"asset", "license", "edge", "node", "use_case", "asset_fts", "meta",
                     "asset_source", "v_invariant_missing_license", "v_invariant_unknown_license",
-                    "v_invariant_empty_usecase", "v_invariant_asset_without_node"}
+                    "v_invariant_empty_usecase", "v_invariant_asset_without_node",
+                    "v_latest_measurement"}
         missing = sorted(required - tables)
         if missing:
             raise ValueError("%s is not an AssetGraph catalogue (missing: %s)" %
@@ -196,6 +195,15 @@ class Catalog:
                 "export": hand.get("export"),
             } if hand else None,
         }
+
+    def _latest_measurement(self, asset_id, engine=None):
+        """The newest measurement written back by an engine, or None."""
+        sql = "SELECT * FROM v_latest_measurement WHERE asset_id = ?"
+        params = [asset_id]
+        if engine:
+            sql += " AND engine = ?"
+            params.append(engine)
+        return self._one(sql + " ORDER BY measured_at DESC LIMIT 1", params)
 
     def _use_case_scores_map(self, asset_ids):
         """One query instead of one per asset."""
@@ -525,16 +533,30 @@ class Catalog:
             add("license", "pass" if not row["attribution_required"] else "warn",
                 row["license_id"], "shipping inside a build", note)
 
-        # poly budget
+        # poly budget: a measurement from the engine outranks the catalogue claim
+        measurement = self._latest_measurement(row["id"])
+        measured_tris = int(measurement["tris"]) if measurement and measurement["tris"] else None
         if tri_budget is not None:
-            if not row["tri_count"]:
+            if measured_tris:
+                note = "measured in %s on %s" % (measurement["engine"], measurement["measured_at"])
+                if row["tri_count"] and row["tri_count"] > 0:
+                    ratio = measured_tris / row["tri_count"]
+                    if ratio < 0.85 or ratio > 1.15:
+                        note += "; the catalogue says %d, so the catalogue value is stale" % row["tri_count"]
+                status = "warn" if measured_tris > tri_budget else "pass"
+                if status == "warn":
+                    note += "; decimate or pick a lower LOD"
+                add("poly_budget", status, measured_tris, tri_budget, note)
+            elif not row["tri_count"]:
                 add("poly_budget", "unmeasured", None, tri_budget,
-                    "no usable face count published; measure after import")
+                    "no usable face count published and nothing measured yet; "
+                    "import it and run the verify step")
             elif row["tri_count"] > tri_budget:
                 add("poly_budget", "warn", row["tri_count"], tri_budget,
-                    "decimate or pick a lower LOD before import")
+                    "catalogue value (not measured); decimate or pick a lower LOD before import")
             else:
-                add("poly_budget", "pass", row["tri_count"], tri_budget, "fits the budget")
+                add("poly_budget", "pass", row["tri_count"], tri_budget,
+                    "catalogue value (not measured) fits the budget")
 
         # engine format
         if engine:
@@ -571,8 +593,12 @@ class Catalog:
             verdict = ranked
         return {
             "asset": {"id": row["id"], "name": row["name"], "family": row["family"],
-                      "tris": row["tri_count"], "license": row["license_id"],
-                      "access": row["access"]},
+                      "tris": row["tri_count"], "catalogue_tris": row["tri_count"],
+                      "measured_tris": measured_tris,
+                      "measurement": None if not measurement else {
+                          "engine": measurement["engine"], "measured_at": measurement["measured_at"],
+                          "project": measurement["project"]},
+                      "license": row["license_id"], "access": row["access"]},
             "engine": engine, "shipping": shipping,
             "verdict": verdict,
             "verdict_note": {
@@ -597,6 +623,10 @@ class Catalog:
             "families": self._one("SELECT count(DISTINCT family) AS n FROM asset")["n"],
             "sources": self._one("SELECT count(*) AS n FROM asset_source")["n"],
             "fts_rows": self._one("SELECT count(*) AS n FROM asset_fts")["n"],
+            "measurements": self._one(
+                "SELECT count(*) AS n FROM edge WHERE rel = 'MEASURED_AS'")["n"],
+            "measured_assets": self._one(
+                "SELECT count(DISTINCT src_id) AS n FROM edge WHERE rel = 'MEASURED_AS'")["n"],
             "measured_tris": self._one(
                 "SELECT count(*) AS n FROM asset WHERE tri_count IS NOT NULL AND tri_count > 0")["n"],
         }
@@ -629,6 +659,16 @@ class Catalog:
         row = self._resolve(ref)
         data = self._asset_dict(row)
         data["use_cases"] = self._use_case_scores_map([row["id"]]).get(row["id"], {})
+        measurement = self._latest_measurement(row["id"])
+        data["measured"] = None if not measurement else {
+            "tris": int(measurement["tris"]) if measurement["tris"] else None,
+            "materials": measurement["materials"], "meshes": measurement["meshes"],
+            "engine": measurement["engine"], "measured_at": measurement["measured_at"],
+            "project": measurement["project"],
+            "catalogue_tris": row["tri_count"],
+            "drift": None if not (measurement["tris"] and row["tri_count"]) else
+                     round(int(measurement["tris"]) / row["tri_count"], 3),
+        }
         return data
 
     def license_resource(self, ref):

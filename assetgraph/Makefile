@@ -1,7 +1,7 @@
 # AssetGraph — everyday commands. No dependency to install.
 PY ?= python3
 
-.PHONY: help catalog test viz viz-test selftest refresh check unity-data unity-check clean
+.PHONY: help catalog test viz viz-test selftest refresh check unity-data unity-check measure clean
 
 help:
 	@echo "make catalog    build data/catalog.sqlite from the CSV + schema"
@@ -12,6 +12,7 @@ help:
 	@echo "make refresh    re-verify every asset id against the Blendkit API"
 	@echo "make unity-data generate the C# catalogue for the Unity package"
 	@echo "make unity-check check the Unity toolset against the Python specification"
+	@echo "make measure    ingest measurements from the editor, e.g. MEASUREMENTS=/path/file.jsonl"
 	@echo "make check      catalog + test + viz + viz-test"
 
 catalog:
@@ -38,6 +39,10 @@ unity-data:
 unity-check:
 	$(PY) tools/export_unity_catalog.py --check
 	$(PY) tools/unity_contract_check.py
+
+measure:
+	@test -n "$(MEASUREMENTS)" || (echo "usage: make measure MEASUREMENTS=/path/measurements.jsonl"; exit 2)
+	$(PY) tools/record_measurements.py --file "$(MEASUREMENTS)"
 
 check: catalog test viz viz-test unity-check
 

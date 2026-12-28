@@ -209,6 +209,30 @@ def check_tests(failures):
             failures.append("tests do not cover %s" % needle)
 
 
+def check_measurement_contract(failures):
+    """The C# record and the Python ingest must agree on the wire format."""
+    record = read(os.path.join(EDITOR, "AssetGraphMeasurementRecord.cs"))
+    ingest = read(os.path.join(HERE, "record_measurements.py"))
+    for key in ("asset_id", "engine", "tris", "measured_at"):
+        if '"\\"%s\\":"' % key not in record and '"\"%s\":"' % key not in record:
+            failures.append("measurement record does not emit the key %r" % key)
+        if key not in ingest:
+            failures.append("the Python ingest does not read %r" % key)
+    if "IsRecordable" not in record:
+        failures.append("measurement record has no IsRecordable guard")
+    gateway = read(os.path.join(EDITOR, "IAssetGraphGateway.cs"))
+    if "Record(" not in gateway:
+        failures.append("the gateway has no Record method")
+    unity = read(os.path.join(EDITOR, "UnityAssetGraphGateway.cs"))
+    if "Library/AssetGraph/measurements.jsonl" not in unity:
+        failures.append("the unity gateway does not append to Library/AssetGraph/measurements.jsonl")
+    tool = read(os.path.join(EDITOR, "Tool_AssetGraph.VerifyBudget.cs"))
+    if "Gateway.Record" not in tool:
+        failures.append("verify-budget never calls Gateway.Record")
+    if "nothing recorded" not in tool:
+        failures.append("verify-budget does not explain why it recorded nothing")
+
+
 def main(argv=None):
     import argparse
     global PKG, GENERATED, EDITOR
@@ -226,8 +250,9 @@ def main(argv=None):
     check_gate_vocabulary(failures)
     check_package(failures)
     check_tests(failures)
+    check_measurement_contract(failures)
 
-    report = {"checks": 7, "failures": failures,
+    report = {"checks": 8, "failures": failures,
               "note": "static surface check only: the C# is not compiled here"}
     print(json.dumps(report, indent=2))
     return 1 if failures else 0

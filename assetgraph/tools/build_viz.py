@@ -32,7 +32,8 @@ def build_payload(db_path):
     con.row_factory = sqlite3.Row
 
     assets = con.execute(
-        "SELECT a.id, a.name, a.family, a.tri_count, a.license_id, a.has_blend, a.has_gltf, "
+        "SELECT a.id, a.name, a.type AS assetType, a.family, a.tri_count, a.license_id, "
+        "       a.has_blend, a.has_gltf, "
         "       a.has_gltf_godot, a.page_url, a.thumb_url, a.texture_max, a.dim_x, a.dim_y, a.dim_z, "
         "       l.name AS license_name, l.commercial_ok, l.redistribution_ok, l.attribution_required "
         "  FROM asset a JOIN license l ON l.id = a.license_id "
@@ -42,6 +43,7 @@ def build_payload(db_path):
                           "FROM use_case ORDER BY name").fetchall()
     license_rows = con.execute("SELECT * FROM license ORDER BY id").fetchall()
     fit_rows = con.execute("SELECT src_id, dst_id, props_json FROM edge WHERE rel='FITS_USECASE'").fetchall()
+    measurements = {r["asset_id"]: r for r in con.execute("SELECT * FROM v_latest_measurement")}
 
     fits = {}
     for r in fit_rows:
@@ -57,12 +59,24 @@ def build_payload(db_path):
                    if a[key]]
         ucs = [{"name": name, "score": score} for name, score in fits.get(a["id"], [])]
         hand = handoff.for_family(family) or {}
+        measurement = measurements.get(a["id"])
+        measured_tris = int(measurement["tris"]) if measurement and measurement["tris"] else None
+        drift = None
+        if measured_tris and a["tri_count"]:
+            drift = round(measured_tris / a["tri_count"], 3)
+        import_state = "imported" if measured_tris else ("unmeasured" if a["tri_count"] is None
+                                                         else "not_imported")
         nodes.append({
-            "id": a["id"], "type": "asset", "label": a["name"], "family": family,
+            "id": a["id"], "type": "asset", "assetType": a["assetType"], "label": a["name"],
+            "family": family,
             "tris": a["tri_count"], "license": a["license_id"], "license_name": a["license_name"],
             "redistribution_ok": bool(a["redistribution_ok"]),
             "formats": formats, "page": a["page_url"], "thumb": a["thumb_url"],
             "usecases": ucs, "texture_max": a["texture_max"],
+            "import_state": import_state, "measured_tris": measured_tris,
+            "measured_at": (measurement["measured_at"] if measurement else None),
+            "measured_engine": (measurement["engine"] if measurement else None),
+            "drift": drift,
             "size_m": [a["dim_x"], a["dim_y"], a["dim_z"]],
             "handoff": {"formats": hand.get("formats"), "collision": hand.get("collision"),
                         "nanite": hand.get("nanite")} if hand else None,
@@ -162,6 +176,15 @@ def build_payload(db_path):
 
     stats = {
         "assets": len(assets),
+        "imported": sum(1 for a in assets
+                        if measurements.get(a["id"]) and measurements[a["id"]]["tris"]),
+        "unmeasured": sum(1 for a in assets if a["tri_count"] is None),
+        "not_imported": sum(1 for a in assets
+                            if a["tri_count"] is not None and not measurements.get(a["id"])),
+        "drifted": sum(1 for a in assets
+                       if measurements.get(a["id"]) and measurements[a["id"]]["tris"]
+                       and a["tri_count"]
+                       and not (0.85 <= int(measurements[a["id"]]["tris"]) / a["tri_count"] <= 1.15)),
         "families": len(families),
         "usecases": len(uc_rows),
         "licenses": len(license_rows),

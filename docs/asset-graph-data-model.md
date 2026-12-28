@@ -19,7 +19,7 @@ The graph is small and the queries are shallow, so the smallest stack that answe
 
 `node(id, type, label)` and `edge(src_id, rel, dst_id, props_json)` are the graph. Every typed table owns one node row, so a traversal is one recursive CTE instead of a union of fourteen tables: `MATCH (a:Asset)-[:FITS_USECASE]->(u:UseCase)` becomes `SELECT … FROM edge WHERE rel='FITS_USECASE'`.
 
-**Nodes**: `asset` (the logical asset), `blender_file` (one deliverable file of that asset), `material`, `scene`, `hdri`, `node_group`, `category`, `use_case`, `engine`, `license`, `constraint`, `project`, `pipeline_step`, `asset_source`.
+**Nodes**: `asset` (the logical asset), `measurement` (a real measurement written back by an engine, one node per asset/engine/timestamp), `blender_file` (one deliverable file of that asset), `material`, `scene`, `hdri`, `node_group`, `category`, `use_case`, `engine`, `license`, `constraint`, `project`, `pipeline_step`, `asset_source`.
 
 **Edges**
 
@@ -34,9 +34,12 @@ The graph is small and the queries are shallow, so the smallest stack that answe
 | `VIOLATES` | asset/project → constraint, N:M | `measured`, `limit`, `checked_at` — computed, never authored |
 | `TAGGED_AS` | asset → category, N:M | `confidence`, `source` |
 | `FROM_SOURCE` | asset → asset_source, N:1 | — |
+| `MEASURED_AS` | asset → measurement, N:1 per timestamp | `tris`, `materials`, `meshes`, `textures`, `engine`, `measured_at`, `project`, `unity_version`, `asset_path` |
 | `CONTAINS` | scene → blender_file | — |
 | `TARGETS` | use_case → engine | — |
 | `PRECEDES` | pipeline_step → pipeline_step | — |
+
+`MEASURED_AS` is how a claim becomes a fact: the gate prefers the newest measurement over the catalogue face count, keeps both, and calls the catalogue stale past a 15% difference. `v_latest_measurement` resolves "newest per asset and engine" so no query has to.
 
 `VIOLATES` is reserved for a verdict written back after a real import (measured triangles, measured VRAM). Today no code writes it: the gate computes pass / warn / unmeasured / block on the fly and returns it, so a stale `VIOLATES` row can never become the source of a shipping decision.
 

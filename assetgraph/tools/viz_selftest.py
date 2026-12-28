@@ -59,8 +59,46 @@ setTimeout(function () {
     out.assetsRacing = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
     out.stateUsecase = state.usecase;
 
+    // --- the three filters added for phase 3 (start from a clean slate)
+    document.getElementById('b-reset').click();
+    var typeSel = document.getElementById('f-type');
+    typeSel.value = 'model';
+    typeSel.dispatchEvent(new Event('change'));
+    draw();
+    out.modelsInFull = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    typeSel.value = '';
+    typeSel.dispatchEvent(new Event('change'));
+
+    var imp = document.getElementById('f-import');
+    imp.value = 'imported';
+    imp.dispatchEvent(new Event('change'));
+    draw();
+    out.importedFilter = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    out.emptyShown = document.getElementById('empty').classList.contains('show');
+    imp.value = 'unmeasured';
+    imp.dispatchEvent(new Event('change'));
+    out.unmeasuredFilter = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    imp.value = 'not_imported';
+    imp.dispatchEvent(new Event('change'));
+    out.notImportedFilter = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    imp.value = 'all';
+    imp.dispatchEvent(new Event('change'));
+
+    var lo = document.getElementById('f-min');
+    var hi = document.getElementById('f-max');
+    lo.value = 60;
+    lo.dispatchEvent(new Event('input'));
+    out.minTris = state.minTris;
+    out.rangeCount = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    hi.value = 70;
+    hi.dispatchEvent(new Event('input'));
+    out.rangeCountNarrow = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    out.rangeLabel = document.getElementById('tris-label').textContent;
+
     document.getElementById('b-reset').click();
     out.afterReset = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
+    out.afterResetType = document.getElementById('f-type').value;
+    out.afterResetRange = document.getElementById('tris-label').textContent;
 
     setMode('overview');
     out.assetsInOverview = nodes.filter(function (n) { return n.type === 'asset' && isVisible(n); }).length;
@@ -147,7 +185,19 @@ def main(argv=None):
     check("filter-license", result.get("assetsCc0") == 6, result.get("assetsCc0"))
     check("filter-usecase", result.get("assetsRacing") == 37, result.get("assetsRacing"))
     check("filter-usecase-applied", result.get("stateUsecase") == "racing-level-kitbash", result.get("stateUsecase"))
+    check("type-filter", result.get("modelsInFull") == 89, result.get("modelsInFull"))
+    check("import-filter-empty", result.get("importedFilter") == 0, result.get("importedFilter"))
+    check("import-filter-empty-state", result.get("emptyShown") is True, result.get("emptyShown"))
+    check("unmeasured-filter", result.get("unmeasuredFilter") == 25, result.get("unmeasuredFilter"))
+    check("not-imported-filter", result.get("notImportedFilter") == 89, result.get("notImportedFilter"))
+    check("tris-min", (result.get("minTris") or 0) > 0, result.get("minTris"))
+    check("tris-range", 0 < result.get("rangeCount", 0) < args.expect_assets, result.get("rangeCount"))
+    check("tris-range-narrow", result.get("rangeCountNarrow", 0) <= result.get("rangeCount", 0),
+          result.get("rangeCountNarrow"))
+    check("tris-label", "–" in (result.get("rangeLabel") or ""), result.get("rangeLabel"))
     check("reset", result.get("afterReset") == args.expect_assets, result.get("afterReset"))
+    check("reset-controls", result.get("afterResetType") == "" and
+          result.get("afterResetRange") == "sin rango", result.get("afterResetRange"))
     check("overview-hides-assets", result.get("assetsInOverview") == 0, result.get("assetsInOverview"))
     check("overview-keeps-hubs", result.get("hubsInOverview", 0) >= 30, result.get("hubsInOverview"))
     check("legend", result.get("legendRows") == 6, result.get("legendRows"))
@@ -170,7 +220,7 @@ def main(argv=None):
         for f in failures:
             print(" -", f)
         return 1
-    print("VIZ OK: 20 checks passed")
+    print("VIZ OK: 30 checks passed")
     return 0
 
 

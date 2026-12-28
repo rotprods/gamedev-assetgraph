@@ -106,6 +106,17 @@ Export rules the handoff repeats because each one costs a day when missed: metri
 
 Blendkit has no batch lookup: one request per id at roughly 0.3 s each, so 114 ids take about 40–60 s plus the client's pacing. `faceCount` is not published for materials, HDRIs or node groups, nor for every model — the graph keeps those rows with a NULL tri count rather than inventing a number.
 
+## Closing the loop: measurements come back
+
+The catalogue's face count is a claim published by the source. After an import, the editor can measure the real thing and the graph keeps both.
+
+1. `assetgraph-verify-budget` (Unity) measures the imported asset and appends one JSON line to `Library/AssetGraph/measurements.jsonl` — a measurement with no triangle count is never recorded.
+2. `python3 tools/record_measurements.py --file measurements.jsonl` validates the lines and writes a `measurement` node plus a `MEASURED_AS` edge. History is kept; `v_latest_measurement` picks the newest per asset and engine.
+3. From then on `assetgraph-check-constraints` answers with the **measured** value and says where it came from ("measured in unity on 2026-12-28T22:00:00Z"), quoting the catalogue figure only when the two differ by more than 15% — at which point the note calls the catalogue value stale.
+4. The graph page filters by import state, so `importados (medidos)`, `sin importar`, `sin medición` and `con desfase` are visible before you open an engine.
+
+Schema version 2 adds the measurement view; a version 1 catalogue is refused with a message that says to rebuild it.
+
 ## Data model
 
 Node types, edge types, provenance, retrieval and the migration path are in [Asset graph data model](asset-graph-data-model.md). The executable definition is [`docs/asset-graph/schema.sql`](asset-graph/schema.sql).

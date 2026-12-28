@@ -88,9 +88,25 @@
     <select id="f-family" aria-label="Familia"><option value="">Todas las familias</option></select>
     <select id="f-usecase" aria-label="Caso de uso"><option value="">Todos los casos de uso</option></select>
     <select id="f-license" aria-label="Licencia"><option value="">Todas las licencias</option></select>
-    <label class="hint" for="f-tris">máx. tris</label>
-    <input id="f-tris" type="range" min="0" max="100" value="100" aria-label="Presupuesto máximo de triángulos">
-    <span class="hint" id="tris-label">sin límite</span>
+    <select id="f-type" aria-label="Categoría">
+      <option value="">Todas las categorías</option>
+      <option value="model">modelos</option>
+      <option value="scene">escenas</option>
+      <option value="material">materiales</option>
+      <option value="hdr">HDRIs</option>
+      <option value="nodegroup">node groups</option>
+    </select>
+    <select id="f-import" aria-label="Estado de importación">
+      <option value="all">Cualquier estado</option>
+      <option value="imported">importados (medidos)</option>
+      <option value="not_imported">sin importar</option>
+      <option value="unmeasured">sin medición</option>
+      <option value="drifted">con desfase</option>
+    </select>
+    <label class="hint" for="f-min">tris</label>
+    <input id="f-min" type="range" min="0" max="100" value="0" aria-label="Mínimo de triángulos">
+    <input id="f-max" type="range" min="0" max="100" value="100" aria-label="Máximo de triángulos">
+    <span class="hint" id="tris-label">sin rango</span>
     <input id="f-q" type="search" placeholder="buscar asset…" aria-label="Buscar asset">
     <span class="grow"></span>
     <button class="btn" id="b-pause" aria-pressed="false">Pausar</button>
@@ -127,8 +143,8 @@ const links = DATA.links.map(l => ({source:l.source, target:l.target, rel:l.rel,
 
 const state = {
   mode: 'overview',
-  family: '', usecase: '', license: '',
-  maxTris: Infinity, query: '',
+  family: '', usecase: '', license: '', type: '',
+  importState: 'all', minTris: 0, maxTris: Infinity, query: '',
   selected: null, hovered: null, hidden: new Set(),
   paused: false, view: {k:1, tx:0, ty:0}, dragging: false
 };
@@ -244,6 +260,10 @@ function isVisible(n){
     if (state.mode === 'overview') return false;
     if (state.family && n.family !== state.family) return false;
     if (state.license && n.license !== state.license) return false;
+    if (state.type && n.assetType !== state.type) return false;
+    if (state.importState !== 'all' && n.import_state !== state.importState &&
+        !(state.importState === 'drifted' && n.drift && (n.drift < 0.85 || n.drift > 1.15))) return false;
+    if (state.minTris && (n.tris == null || n.tris < state.minTris)) return false;
     if (state.maxTris !== Infinity && n.tris != null && n.tris > state.maxTris) return false;
     const uc = effectiveUseCases();
     if (uc && !n.usecases.some(u => uc.has(u.name))) return false;
@@ -359,8 +379,16 @@ function updateHud(nv, ne){
   document.getElementById('hud').textContent =
     nv + ' nodos · ' + ne + ' relaciones visibles · zoom ' + state.view.k.toFixed(2) +
     ' · arrastra para mover · rueda para zoom';
-  document.getElementById('empty').classList.toggle('show',
-    nv === 0 || (state.mode === 'full' && !nodes.some(n => n.type === 'asset' && isVisible(n))));
+  const noAssets = state.mode === 'full' && !nodes.some(n => n.type === 'asset' && isVisible(n));
+  const empty = document.getElementById('empty');
+  empty.classList.toggle('show', nv === 0 || noAssets);
+  if (noAssets && state.importState === 'imported'){
+    empty.textContent = 'ningún asset importado todavía: las mediciones llegan de ' +
+      'assetgraph-verify-budget dentro de Unity y se ingieren con tools/record_measurements.py';
+  } else if (noAssets){
+    empty.textContent = 'ningún asset entra con estos filtros — sube el rango, cambia la categoría ' +
+      'o limpia la búsqueda';
+  }
 }
 
 function loop(){
@@ -398,10 +426,16 @@ function showPanel(n){
     const dl = el('dl', {class:'kv'});
     const add = (k, v) => { dl.appendChild(el('dt', {text:k})); dl.appendChild(el('dd', {text:v})); };
     add('familia', n.family);
+    add('categoría', n.assetType);
     add('triángulos', fmt(n.tris) + (n.tris == null ? ' (material/HDRI/nodegroup)' : ''));
     add('tamaño', n.size_m && n.size_m[0] ? n.size_m.map(v => v + ' m').join(' × ') : 'no publicado');
     add('textura', n.texture_max ? n.texture_max + ' px' : 'no publicada');
     add('licencia', n.license_name + (n.redistribution_ok ? ' · redistribuible' : ' · no redistribuible'));
+    add('importación', n.import_state === 'imported'
+      ? 'medido en ' + n.measured_engine + ' · ' + fmt(n.measured_tris) + ' tris · ' + (n.measured_at || '')
+      : (n.import_state === 'unmeasured' ? 'sin medir: el catálogo no publica face count'
+                                         : 'sin importar todavía'));
+    if (n.drift) add('desfase', '×' + n.drift.toFixed(2) + ' frente al catálogo');
     body.appendChild(dl);
 
     const fmtWrap = el('div');
@@ -616,6 +650,8 @@ function renderChips(){
   add('licencias', DATA.stats.licenses);
   add('con glTF para Godot', DATA.stats.gltf_godot);
   add('polígonos medidos', DATA.stats.measured);
+  add('importados y medidos en motor', DATA.stats.imported);
+  add('sin medición', DATA.stats.unmeasured);
 }
 
 const legend = document.getElementById('legend');
@@ -674,17 +710,39 @@ function setMode(mode){
 document.getElementById('m-overview').addEventListener('click', () => setMode('overview'));
 document.getElementById('m-full').addEventListener('click', () => setMode('full'));
 
-const tris = document.getElementById('f-tris');
+const minSlider = document.getElementById('f-min');
+const maxSlider = document.getElementById('f-max');
 const trisLabel = document.getElementById('tris-label');
 function trisFromSlider(v){
   if (v >= 100) return Infinity;
+  if (v <= 0) return 0;
   const min = Math.log10(1000), max = Math.log10(3300000);
   return Math.round(Math.pow(10, min + (max - min) * (v / 100)));
 }
-tris.addEventListener('input', () => {
-  state.maxTris = trisFromSlider(Number(tris.value));
-  trisLabel.textContent = state.maxTris === Infinity ? 'sin límite' : '≤ ' + state.maxTris.toLocaleString('es-ES');
-  cool = Math.max(cool, 0.7);
+function refreshTrisLabel(){
+  const lo = state.minTris ? state.minTris.toLocaleString('es-ES') : null;
+  const hi = state.maxTris === Infinity ? null : state.maxTris.toLocaleString('es-ES');
+  trisLabel.textContent = (lo || hi) ? ((lo || '0') + ' – ' + (hi || 'máx')) : 'sin rango';
+}
+minSlider.addEventListener('input', () => {
+  state.minTris = trisFromSlider(Number(minSlider.value));
+  if (state.minTris && state.maxTris !== Infinity && state.minTris > state.maxTris) {
+    state.maxTris = state.minTris; maxSlider.value = minSlider.value;
+  }
+  refreshTrisLabel(); cool = Math.max(cool, 0.7);
+});
+maxSlider.addEventListener('input', () => {
+  state.maxTris = trisFromSlider(Number(maxSlider.value));
+  if (state.minTris && state.maxTris !== Infinity && state.minTris > state.maxTris) {
+    state.minTris = state.maxTris; minSlider.value = maxSlider.value;
+  }
+  refreshTrisLabel(); cool = Math.max(cool, 0.7);
+});
+document.getElementById('f-type').addEventListener('change', e => {
+  state.type = e.target.value; cool = Math.max(cool, 0.8);
+});
+document.getElementById('f-import').addEventListener('change', e => {
+  state.importState = e.target.value; cool = Math.max(cool, 0.8);
 });
 
 document.getElementById('f-q').addEventListener('input', e => {
@@ -702,12 +760,15 @@ document.getElementById('b-fit').addEventListener('click', fit);
 
 document.getElementById('b-reset').addEventListener('click', () => {
   state.family = state.usecase = state.license = '';
-  state.query = ''; state.maxTris = Infinity; state.hidden.clear();
+  state.query = ''; state.maxTris = Infinity; state.minTris = 0; state.hidden.clear();
+  state.type = ''; state.importState = 'all';
   document.getElementById('f-family').value = '';
   document.getElementById('f-usecase').value = '';
   document.getElementById('f-license').value = '';
+  document.getElementById('f-type').value = '';
+  document.getElementById('f-import').value = 'all';
   document.getElementById('f-q').value = '';
-  tris.value = 100; trisLabel.textContent = 'sin límite';
+  minSlider.value = 0; maxSlider.value = 100; trisLabel.textContent = 'sin rango';
   state.selected = null;
   document.getElementById('panel').classList.remove('show');
   renderLegend(); initialLayout(); cool = 1.4; fit();
