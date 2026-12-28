@@ -1,0 +1,34 @@
+# configurations
+.vscode
+.claude
+.github
+.git
+
+# dotnet build
+bin
+obj
+
+# dotnet publish
+publish
+nupkg
+
+# test project (never shipped in the runtime image)
+tests
+
+# documentation
+*.md
+
+# scripts
+scripts
+
+# project files
+*.sln
+
+# MCP Publisher
+.mcpregistry_github_token
+.mcpregistry_registry_token
+
+# other
+server.json
+build
+logs

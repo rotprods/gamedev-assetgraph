@@ -1,0 +1,134 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>com.IvanMurzak.GameDev.MCP.Server</RootNamespace>
+    <AssemblyName>gamedev-mcp-server</AssemblyName>
+
+    <!-- NuGet Package Properties -->
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>gamedev-mcp-server</ToolCommandName>
+    <PackageId>com.IvanMurzak.GameDev.MCP.Server</PackageId>
+    <Version>9.7.3</Version>
+    <Authors>Ivan Murzak</Authors>
+    <Company>Ivan Murzak</Company>
+    <Copyright>Copyright © 2026 Ivan Murzak</Copyright>
+    <Description>GameDev MCP Server - An engine-agnostic Model Context Protocol server that enables AI assistants to interact with game engine editors and games through the Unity-MCP, Godot-MCP and Unreal-MCP plugins</Description>
+    <PackageTags>gamedev;unity;godot;unreal;mcp;model-context-protocol;ai;assistant;signalr;dotnet-tool</PackageTags>
+    <RepositoryUrl>https://github.com/IvanMurzak/GameDev-MCP-Server</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/IvanMurzak/GameDev-MCP-Server</PackageProjectUrl>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>Recover from authorization-service outages without treating valid credentials as revoked.</PackageReleaseNotes>
+  </PropertyGroup>
+
+  <!-- Fail restore on any known-vulnerable package (direct or transitive) at moderate or above
+       (NU1902 moderate, NU1903 high, NU1904 critical), so a vulnerable dependency cannot ship in
+       the executables, the Docker image or the dotnet tool unnoticed. -->
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>moderate</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1902;NU1903;NU1904</WarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Expose internal helpers (e.g. ConfigureCommand's pure resolvers) to the test project. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameDev.MCP.Server.Tests" />
+  </ItemGroup>
+
+  <!-- Disable static web assets manifests & strip debug symbols for lean Release output -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <GenerateStaticWebAssetsManifest>false</GenerateStaticWebAssetsManifest>
+    <GenerateStaticWebAssetsEndpointsManifest>false</GenerateStaticWebAssetsEndpointsManifest>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
+  </PropertyGroup>
+
+  <!--
+    Local development toggle: build with /p:UseLocalMcpPlugin=true to reference
+    MCP-Plugin-dotnet source instead of NuGet packages (expects MCP-Plugin-dotnet
+    checked out as a sibling folder, as in the infra workspace).
+    Useful for verifying cross-project changes before publishing.
+  -->
+  <PropertyGroup>
+    <UseLocalMcpPlugin Condition="'$(UseLocalMcpPlugin)' == ''">false</UseLocalMcpPlugin>
+  </PropertyGroup>
+
+  <!--
+    The server core lives entirely in the McpPlugin.Server package; there is no
+    engine-specific server code in this repository. Keep these pins in lockstep
+    with the engine plugins (Unity-MCP / Godot-MCP / Unreal-MCP).
+
+    com.IvanMurzak.ReflectorNet is no longer a dependency: what the server needs of it is part of
+    McpPlugin.Common since 9.0.0 (its namespaces are unchanged).
+  -->
+  <ItemGroup Condition="'$(UseLocalMcpPlugin)' != 'true'">
+    <PackageReference Include="com.IvanMurzak.McpPlugin.Server" Version="9.3.0" />
+    <!--
+      Base McpPlugin package: the McpPlugin.Server package does NOT depend on it, but it hosts the
+      shared AI-agent configurator registry (AiAgentConfiguratorRegistry) + ProjectIdentity /
+      ProjectMarker primitives the `configure` subcommand consumes from the terminal. Pinned in
+      lockstep with McpPlugin.Server.
+    -->
+    <PackageReference Include="com.IvanMurzak.McpPlugin" Version="9.3.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalMcpPlugin)' == 'true'">
+    <ProjectReference Include="./../MCP-Plugin-dotnet/McpPlugin.Server/McpPlugin.Server.csproj" />
+    <ProjectReference Include="./../MCP-Plugin-dotnet/McpPlugin/McpPlugin.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- >= 10.0.13: GHSA-334f-vvp4-7g6p / CVE-2026-70159 (SignalR.Common DoS).
+         Must stay >= the SignalR.Client that McpPlugin.Server references, or restore fails with
+         NU1605 (package downgrade): 10.0.16 since MCP-Plugin-dotnet #352, which raised it for the
+         System.Text.Json DoS advisories GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89 (10.0.0-10.0.15)
+         on its net8.0/net9.0 targets. This net10.0 host gets System.Text.Json from the runtime. -->
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="9.0.15" />
+    <PackageReference Include="NLog.Web.AspNetCore" Version="6.3.0" />
+    <PackageReference Include="R3" Version="1.3.1" />
+    <!-- Error reporting to a Sentry-compatible endpoint (GlitchTip on ai-game.dev). Inert unless
+         MCP_SENTRY_DSN is set (src/Startup/ErrorReporting.cs), so local installs never report. -->
+    <PackageReference Include="Sentry.AspNetCore" Version="6.12.1" />
+  </ItemGroup>
+
+  <!--
+    Include package files. The NuGet readme is a dedicated, plain-markdown file
+    (docs/NUGET.md) packed as README.md — the GitHub root README.md is heavy HTML
+    (centered divs, raw <img> banners, logo rows) that NuGet's markdown sanitizer
+    mangles into run-together text. Keep docs/NUGET.md in sync when release facts
+    (versions, compatibility table) change.
+  -->
+  <ItemGroup>
+    <None Include="LICENSE" Pack="true" PackagePath="" />
+    <None Include="docs/NUGET.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+
+  <!-- Exclude the local publish output folder so successive publishes don't recursively include previous outputs -->
+  <ItemGroup>
+    <None Remove="publish/**" />
+    <Content Remove="publish/**" />
+    <EmbeddedResource Remove="publish/**" />
+  </ItemGroup>
+
+  <!--
+    This root Microsoft.NET.Sdk.Web project globs **/*.cs from the repo root, so it
+    would otherwise try to compile the xUnit test sources under tests/ (breaking both
+    `dotnet build` and the Dockerfile's `dotnet publish`). The test project builds on
+    its own via `dotnet test tests/.../*.csproj`. Exclude tests/ from the host project.
+  -->
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <Content Remove="tests/**/*" />
+    <EmbeddedResource Remove="tests/**/*" />
+    <None Remove="tests/**/*" />
+  </ItemGroup>
+
+</Project>
