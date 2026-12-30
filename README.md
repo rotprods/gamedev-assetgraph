@@ -11,8 +11,9 @@
 > **This copy adds a companion server, [`assetgraph/`](assetgraph/README.md), beside the host.**
 > The host, the engine plugins and the code under `src/` are upstream work by Ivan Murzak, kept unmodified;
 > what this copy adds is the documentation under `docs/asset-graph*` and an independent Python MCP server
-> that serves a knowledge graph of 114 verified free assets. Publishing automation and the upstream registry
-> manifest were removed on purpose — see [NOTICE](NOTICE).
+> that serves a knowledge graph of 114 verified free assets. Publishing automation was removed on purpose.
+> The upstream registry manifest, `server.json`, stays because a test reads it: nothing is published from
+> here. See [NOTICE](NOTICE).
 
 **GameDev MCP Server** is the one [Model Context Protocol](https://modelcontextprotocol.io/) server behind the [Unity-MCP](https://github.com/IvanMurzak/Unity-MCP), [Godot-MCP](https://github.com/IvanMurzak/Godot-MCP) and [Unreal-MCP](https://github.com/IvanMurzak/Unreal-MCP) plugins. It sits between your AI agent and the game editor: the agent speaks MCP to the server, the engine plugin connects to it over SignalR, and every tool, prompt and resource comes from the plugin. There is no engine-specific code here — it is a thin ASP.NET Core host over the NuGet package [`com.IvanMurzak.McpPlugin.Server`](https://www.nuget.org/packages/com.IvanMurzak.McpPlugin.Server).
 
