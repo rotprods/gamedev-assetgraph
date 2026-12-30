@@ -26,7 +26,11 @@ Removed from this copy
   registry listing under upstream identifiers (NuGet com.IvanMurzak.GameDev.MCP.Server,
   Docker hub aigamedeveloper/mcp-server, listing io.github.IvanMurzak/Unity-MCP).
   A derivative copy must not push those, so the automation is not carried over.
-- server.json — the upstream MCP registry manifest for the same reason.
+
+Kept, and not used to publish
+-----------------------------
+- server.json — the upstream MCP registry manifest. scripts/tests/test_registry_ownership.py
+  reads the upstream listing name from it. It describes the upstream package, not this copy.
 
 No publishing happens from this repository.
 
